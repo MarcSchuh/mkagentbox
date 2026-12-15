@@ -15,7 +15,7 @@ MARK_END = "# <<< mkagentbox <<<"
 
 def _git(*args: str, cwd: Path) -> str | None:
     try:
-        res = subprocess.run(["git", *args], cwd=cwd, capture_output=True, text=True, check=False)
+        res = subprocess.run(["git", *args], cwd=cwd, capture_output=True, text=True, check=False)  # noqa: S603, S607 - git from PATH, no shell
     except FileNotFoundError:
         return None
     return res.stdout.strip() if res.returncode == 0 else None

@@ -21,6 +21,9 @@ mutants/
 /.env
 /.env.*
 /*.secret
+# Real tokens kept next to a checkout (e.g. forge-…-token.txt), anywhere
+*[Tt][Oo][Kk][Ee][Nn]*.txt
+*.token
 
 # Editors / OS
 .idea/

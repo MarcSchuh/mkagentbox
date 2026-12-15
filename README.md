@@ -7,7 +7,7 @@ mkagentbox new opencode ~/projects/foo         # asks: LLM endpoint, token (hidd
 cd ~/projects/foo && ./start-opencode-openrouter.sh
 ```
 
-In the browser instead of the terminal: `./start-…sh web` (address and login on the terminal, port on 127.0.0.1 only, with a password; `./start-…sh stop` ends it).
+In the browser instead of the terminal: `./start-…sh web` (address and login on the terminal, port on 127.0.0.1 only, with a password; `./start-…sh stop` ends it). `web --autostart` starts it again when the computer boots (see USAGE.md).
 
 `new` asks for the token (the input is hidden and never lands in your shell history), checks it against the endpoint and stores it in the setup folder (`agent.secret`, readable by you only); the start script uses it from then on. A new token: `mkagentbox token <start script>`. GitHub Copilot needs no token: log in once with `./start-…sh copilot-login`.
 
@@ -31,7 +31,7 @@ sudo install -d -m 755 /etc/apt/keyrings
 sudo curl -fsS -o /etc/apt/keyrings/mkagentbox.asc "$R/mkagentbox.asc"
 printf 'Types: deb\nURIs: %s\nSuites: %s\nComponents: main\nArchitectures: all\nSigned-By: /etc/apt/keyrings/mkagentbox.asc\n' \
   "$R" "$(. /etc/os-release && echo "$VERSION_CODENAME")" | sudo tee /etc/apt/sources.list.d/mkagentbox.sources >/dev/null
-sudo apt-get update && sudo apt-get install -y mkagentbox && mkagentbox --version )
+sudo apt-get update && sudo apt-get install -y mkagentbox unattended-upgrades && mkagentbox --version )
 ```
 <!-- install-end -->
 

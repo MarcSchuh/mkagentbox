@@ -1,0 +1,6 @@
+# /etc/apt/preferences.d/mkagentbox is deliberate: it pins only the host of
+# mkagentbox's own apt repository (marcschuh.github.io), so that no other
+# package from that host is ever installed or upgraded from there
+# (SECURITY.md, "The Debian package"). It is a conffile: dpkg keeps a local
+# administrator's edits, and deleting it is kept across upgrades as well.
+mkagentbox: package-installs-apt-preferences [etc/apt/preferences.d/mkagentbox]

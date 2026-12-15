@@ -1,5 +1,8 @@
 # Image for all mkagentbox OpenCode setups (shared via the build hash in the tag).
-FROM node:24-trixie
+# Base images are pinned by digest and updated with mkagentbox releases
+# (Renovate, after a minimum age); the apt packages below are whatever Debian
+# serves at build time.
+FROM node:24-trixie@sha256:a9ccfa0a937cdfbe4d6ffe4ed62802b88bdb2fcaf3d4ab7ac300e6d3f006c70d
 
 ENV DEBIAN_FRONTEND=noninteractive
 
@@ -16,7 +19,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 ENV PIPX_HOME=/opt/pipx PIPX_BIN_DIR=/usr/local/bin
 
 # uv: fast Python package manager, from the official image.
-COPY --from=ghcr.io/astral-sh/uv:latest /uv /uvx /usr/local/bin/
+COPY --from=ghcr.io/astral-sh/uv:0.13.15@sha256:9e1afff0fa28872489c48436636abdb8b81f1a7cb4ad2052e73cb28b834f0027 /uv /uvx /usr/local/bin/
 
 # The start script passes the release to install (the newest one that is a few
 # days old, or a pinned version) on every build; a new release only rebuilds
@@ -24,9 +27,17 @@ COPY --from=ghcr.io/astral-sh/uv:latest /uv /uvx /usr/local/bin/
 # was opencode-ai (still used for 1.x pins).
 # The postinstall script links the matching native binary into the package's
 # bin/; the per-platform packages (~1 GB) are not needed afterwards.
+# npm --before: OpenCode and every package it pulls in must be at least
+# OPENCODE_MIN_AGE_DAYS old (0: no limit).
 ARG OPENCODE_PACKAGE=@opencode/cli
 ARG OPENCODE_VERSION=latest
-RUN npm install -g "${OPENCODE_PACKAGE}@${OPENCODE_VERSION}" \
+ARG OPENCODE_MIN_AGE_DAYS=3
+RUN case "$OPENCODE_MIN_AGE_DAYS" in ''|*[!0-9]*) echo "OPENCODE_MIN_AGE_DAYS: not a number" >&2; exit 1 ;; esac \
+  && before="" \
+  && if [ "$OPENCODE_MIN_AGE_DAYS" -gt 0 ]; then \
+       before="--before=$(date -u -d "-${OPENCODE_MIN_AGE_DAYS} days" +%Y-%m-%dT%H:%M:%SZ)"; \
+     fi \
+  && npm install -g $before "${OPENCODE_PACKAGE}@${OPENCODE_VERSION}" \
   && rm -rf "$(npm root -g)/${OPENCODE_PACKAGE}/node_modules" \
   && opencode --version
 

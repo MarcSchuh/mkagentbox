@@ -1,8 +1,6 @@
 die() { echo "Error: $*" >&2; exit 1; }
 # 12-hex-digit SHA-1 of stdin (sha1sum on Linux, shasum on macOS).
 hash12() { if command -v sha1sum >/dev/null 2>&1; then sha1sum; else shasum -a 1; fi | cut -c1-12; }
-# The container engine (one place, to allow Podman later).
-ENGINE=docker
 # Names this project's containers and volumes – changing it loses their state.
 PROJECT_HASH="$(printf '%s' "$SCRIPT_DIR" | hash12)"
 

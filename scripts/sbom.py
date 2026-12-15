@@ -22,14 +22,28 @@ from importlib import metadata
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent.parent
+# Licenses the package may bundle (SPDX ids). Anything else, or a dependency
+# without license metadata, stops the SBOM and with it the release: check the
+# license, then extend this list on purpose.
+ALLOWED = frozenset({"MIT", "BSD-2-Clause", "BSD-3-Clause", "Apache-2.0", "ISC", "PSF-2.0"})
 # Trove classifier -> SPDX id, for distributions without License-Expression.
-SPDX = {"MIT License": "MIT"}   # extend when a dependency needs it
+# "BSD License" is missing on purpose: it does not say which BSD license.
+SPDX = {
+    "MIT License": "MIT",
+    "Apache Software License": "Apache-2.0",
+    "ISC License (ISCL)": "ISC",
+    "Python Software Foundation License": "PSF-2.0",
+}
+
+
+class LicenseError(Exception):
+    pass
 
 
 def locked_requirements() -> list[tuple[str, str, list[str]]]:
     """(name, version, sha256 hashes) of the runtime dependencies in uv.lock."""
     text = subprocess.run(
-        ["uv", "export", "--quiet", "--frozen", "--no-dev", "--no-emit-project", "--format", "requirements-txt"],
+        ["uv", "export", "--quiet", "--frozen", "--no-dev", "--no-emit-project", "--format", "requirements-txt"],  # noqa: S607 - uv from PATH
         cwd=HERE, check=True, capture_output=True, text=True).stdout
     reqs = []
     for block in re.split(r"\n(?=\S)", text):
@@ -40,11 +54,23 @@ def locked_requirements() -> list[tuple[str, str, list[str]]]:
 
 
 def licenses(dist: metadata.Distribution) -> list[dict]:
+    """CycloneDX licenses of dist; LicenseError unless every license is in ALLOWED."""
+    name = dist.metadata["Name"]
     expr = dist.metadata.get("License-Expression")
     if expr:
+        # Strict for "OR" too: every license named must be allowed.
+        ids = re.findall(r"[A-Za-z0-9.+-]+", expr)
+        bad = [i for i in ids if i not in ALLOWED and i not in ("AND", "OR")]
+        if not ids or bad:
+            raise LicenseError(f"{name}: license expression {expr!r} is not on the allowlist")
         return [{"expression": expr}]
     names = [c.split(" :: ")[-1] for c in dist.metadata.get_all("Classifier") or [] if c.startswith("License ::")]
-    return [{"license": {"id": SPDX[n]} if n in SPDX else {"name": n}} for n in names]
+    if not names:
+        raise LicenseError(f"{name}: no License-Expression and no license classifier")
+    bad = [n for n in names if SPDX.get(n) not in ALLOWED]
+    if bad:
+        raise LicenseError(f"{name}: license classifier {', '.join(bad)!r} is not on the allowlist")
+    return [{"license": {"id": SPDX[n]}} for n in names]
 
 
 def main() -> int:
@@ -59,10 +85,15 @@ def main() -> int:
         if dist.version != version:
             print(f"{name}: installed {dist.version}, locked {version} – run uv sync", file=sys.stderr)
             return 1
+        try:
+            lic = licenses(dist)
+        except LicenseError as exc:
+            print(f"{exc} – check the license, then extend ALLOWED in scripts/sbom.py", file=sys.stderr)
+            return 1
         purl = f"pkg:pypi/{dist.metadata['Name'].lower().replace('_', '-')}@{version}"
         components.append({
             "type": "library", "bom-ref": purl, "name": dist.metadata["Name"], "version": version,
-            "purl": purl, "licenses": licenses(dist),
+            "purl": purl, "licenses": lic,
             "description": "bundled in /usr/bin/mkagentbox (zipapp)",
             # Hashes of the files uv.lock accepts (wheel/sdist) – not of the
             # extracted files in the zipapp.

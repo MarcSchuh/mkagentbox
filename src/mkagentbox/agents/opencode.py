@@ -15,6 +15,7 @@ from typing import Any
 
 from mkagentbox import confluence
 from mkagentbox.agents.base import Agent
+from mkagentbox.endpoints import TOKEN_ENV
 from mkagentbox.files import template, write_text
 from mkagentbox.state import Setup
 from mkagentbox.ui import bold, dim, ok, warn
@@ -65,7 +66,7 @@ class OpenCode(Agent):
     def current_default(self, s: Setup) -> str | None:
         model = self._load_config(s).get("model") or ""
         prefix = f"{s.endpoint.provider_id}/"
-        return model[len(prefix):] if model.startswith(prefix) else None
+        return self.checked_model(s, model[len(prefix):]) if model.startswith(prefix) else None
 
     # --- opencode.json ----------------------------------------------------------
     def build_config(self, s: Setup, cfg: dict) -> dict:
@@ -95,7 +96,7 @@ class OpenCode(Agent):
                 {"effect": "allow", "action": "provider.use", "resource": e.provider_id},
             ]
         else:
-            options: dict[str, Any] = {"baseURL": e.base_url, "apiKey": f"{{env:{e.token_env}}}"}
+            options: dict[str, Any] = {"baseURL": e.base_url, "apiKey": f"{{env:{TOKEN_ENV}}}"}
             # tool_call: true – for providers unknown to models.dev OpenCode would
             # otherwise assume no tool calling and offer no bash/edit tools.
             cfg.setdefault("provider", {})[e.provider_id] = {
@@ -129,6 +130,7 @@ class OpenCode(Agent):
             cfg["permission"][f"{confluence.SERVER_NAME}_{tool}"] = "allow"
 
     def write_config(self, s: Setup) -> None:
+        self.make_private_dirs(s)
         path = self._config_path(s)
         existed = path.exists()
         cfg = self.build_config(s, self._load_config(s))

@@ -13,6 +13,8 @@ mkagentbox = "mkagentbox.cli:main"
 
 [dependency-groups]
 dev = ["pytest>=8", "mutmut>=3.3", "ruff>=0.17", "shellcheck-py>=0.11", "mypy>=1.18"]
+# CI job audit only (uv run --only-group audit); not installed by a plain uv run.
+audit = ["pip-audit>=2.10"]
 
 [build-system]
 requires = ["hatchling>=1.27"]
@@ -26,10 +28,25 @@ pattern = 'VERSION = "(?P<version>[^"]+)"'
 packages = ["src/mkagentbox"]
 
 # Lists of lines read better as "\n".join([...]) than as one long f-string.
+[tool.uv]
+# A lock update (uv lock --upgrade, Renovate's lock file maintenance) only
+# takes package releases that are at least 3 days old. uv 0.11.8 and newer
+# write a fixed placeholder for the relative cutoff into uv.lock, so
+# "uv lock --check" / "--locked" do not go stale as the cutoff moves.
+required-version = ">=0.11.8"
+exclude-newer = "3 days"
+
 [tool.ruff.lint]
-# B bugbear, UP pyupgrade, SIM simplify, I import order (on top of the defaults).
-extend-select = ["B", "UP", "SIM", "I"]
+# B bugbear, UP pyupgrade, SIM simplify, I import order, S bandit, C901 complexity (on top of the defaults).
+# S: exceptions one by one with "# noqa: Sxxx - reason", never per file for src/.
+extend-select = ["B", "UP", "SIM", "I", "S", "C901"]
 extend-ignore = ["FLY002"]
+
+[tool.ruff.lint.mccabe]
+max-complexity = 10
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["S101"]   # pytest asserts
 
 [tool.mypy]
 files = ["src"]
@@ -54,4 +71,4 @@ only_mutate = [
     "src/mkagentbox/state.py",
 ]
 also_copy = ["tests/", "README.md", "USAGE.md", "SECURITY.md"]
-pytest_add_cli_args_test_selection = ["tests/", "--ignore=tests/test_standalone.py"]
+pytest_add_cli_args_test_selection = ["tests/", "--ignore=tests/test_standalone.py", "--ignore=tests/test_sbom.py"]

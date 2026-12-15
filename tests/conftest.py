@@ -102,11 +102,19 @@ case "$1 ${2:-}" in
     grep -qxF -- "$last" "$DOCKER_LOG.running" 2>/dev/null && state=true
     grep -qxF -- "$last" "$DOCKER_LOG.stopped" 2>/dev/null && state=false
     [ -n "$state" ] || exit 1
-    case "$*" in *State.Running*) echo "$state" ;; *) echo "[]" ;; esac ;;
+    case "$*" in
+      *State.Running*) echo "$state" ;;
+      *RestartPolicy*) cat "$DOCKER_LOG.policy" 2>/dev/null || echo no ;;
+      *PortBindings*) cat "$DOCKER_LOG.binding" ;;
+      *) echo "[]" ;;
+    esac ;;
+  "update --restart") printf '%s\n' "$3" > "$DOCKER_LOG.policy" ;;
   "stop -t") grep -qxF -- "$last" "$DOCKER_LOG.running" 2>/dev/null && printf '%s\n' "$last" >> "$DOCKER_LOG.stopped"
     forget "$last" running ;;
-  "rm -f") forget "$last" running; forget "$last" stopped ;;
-  "port "*) grep -qxF -- "$2" "$DOCKER_LOG.running" 2>/dev/null || exit 1; cat "$DOCKER_LOG.port" ;;
+  "rm -f") forget "$last" running; forget "$last" stopped; rm -f "$DOCKER_LOG.policy" ;;
+  "port "*) grep -qxF -- "$2" "$DOCKER_LOG.running" 2>/dev/null || exit 1; cat "$DOCKER_LOG.port"
+    # STUB_WEB_CRASH_LATER: the server ends after docker published its port.
+    if [ -n "${STUB_WEB_CRASH_LATER:-}" ]; then forget "$2" running; printf '%s\n' "$2" >> "$DOCKER_LOG.stopped"; fi ;;
   "logs --tail") echo "stub server log" ;;
   "run -p")   # web: run -p <publish> -d --name <name> ...
     [ -n "${STUB_RUN_FAIL:-}" ] && { echo "docker: invalid mount config" >&2; exit 125; }
@@ -114,6 +122,7 @@ case "$1 ${2:-}" in
       echo "Bind for $3 failed: port is already allocated" >&2; exit 125
     fi
     port="${3#127.0.0.1:}"; port="${port%%:*}"
+    printf '%s\n' "$port" > "$DOCKER_LOG.binding"   # the host port asked for ("": docker picks)
     printf '127.0.0.1:%s\n' "${port:-${STUB_FREE_PORT:-41001}}" > "$DOCKER_LOG.port"
     if [ -n "${STUB_WEB_CRASH:-}" ]; then printf '%s\n' "$6" >> "$DOCKER_LOG.stopped"
     else printf '%s\n' "$6" >> "$DOCKER_LOG.running"; fi
@@ -179,7 +188,7 @@ class Shell:
                          "DOCKER_LOG": str(self.log), "DOCKER_IMAGES": str(self.images),
                          "DOCKER_VOLUMES": str(self.volumes), **env})
         argv = [str(script), *args] if _direct else [self.bash, str(script), *args]
-        res = subprocess.run(argv, input=stdin, capture_output=True, text=True, env=full_env, check=False)
+        res = subprocess.run(argv, input=stdin, capture_output=True, text=True, env=full_env, check=False)  # noqa: S603 - runs the script under test, no shell
         return Result(res.returncode, res.stdout + res.stderr)
 
     def calls(self, prefix: str = "") -> list[str]:

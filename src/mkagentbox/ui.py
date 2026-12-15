@@ -29,6 +29,12 @@ def dim(text: str) -> str:
     return _c("2", text)
 
 
+def printable(text: str) -> str:
+    """Folder names and values from the container's files may hold control
+    characters (escape sequences); keep them off the terminal."""
+    return "".join(c if c.isprintable() else "?" for c in text)
+
+
 def info(msg: str) -> None:
     print(f"{_c('34', '==>')} {msg}", flush=True)
 

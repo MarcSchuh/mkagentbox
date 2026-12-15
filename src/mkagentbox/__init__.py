@@ -2,4 +2,4 @@
 
 # Written into every generated start script and setup.json; `update` reports
 # what it upgrades from. scripts/release.sh bumps it.
-VERSION = "6.3.1"
+VERSION = "6.5.0"

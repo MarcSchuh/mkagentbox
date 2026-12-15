@@ -6,10 +6,11 @@ from __future__ import annotations
 from abc import ABC, abstractmethod
 from pathlib import Path
 
-from mkagentbox import VERSION, confluence, state
+from mkagentbox import VERSION, confluence, models, state
 from mkagentbox.endpoints import Endpoint
 from mkagentbox.files import (
     header_vars,
+    private_dir,
     read_header_var,
     render,
     template,
@@ -17,9 +18,9 @@ from mkagentbox.files import (
     write_text,
 )
 from mkagentbox.state import Setup
-from mkagentbox.ui import Abort, bold, dim, ok
+from mkagentbox.ui import Abort, bold, dim, ok, printable, warn
 
-SECRET_FILE = "agent.secret"
+SECRET_FILE = "agent.secret"  # noqa: S105 - a file name, not a secret
 
 
 class Agent(ABC):
@@ -100,19 +101,44 @@ class Agent(ABC):
     @abstractmethod
     def current_default(self, s: Setup) -> str | None:
         """Default model as currently set in the agent's config (the user may
-        have switched it there)."""
+        have switched it there); checked with checked_model."""
+
+    def checked_model(self, s: Setup, model: str) -> str | None:
+        """A model id read from the agent's config, None if it is empty or not
+        a valid model id (models.VALID_ID, like the endpoint's ids). The config
+        may be written from inside the container (Hermes' data/config.yaml):
+        such a value must not reach a terminal (escape sequences) or the files
+        mkagentbox generates."""
+        if model and not models.VALID_ID.match(model):
+            warn(f"{self.setup_dirname(s.endpoint)}: the {self.title} config names a default model that is not a "
+                 f"valid model id – ignored: {printable(model)}")
+            return None
+        return model or None
 
     # --- files ------------------------------------------------------------------
+    def private_dirs(self, s: Setup) -> list[Path]:
+        """Folders only you may enter (mode 700): the setup folder (token,
+        config). Never agent-space/: files the OpenCode container creates there
+        belong to root (AD-1 in AGENTS.md)."""
+        return [self.setup_dir(s)]
+
+    def make_private_dirs(self, s: Setup) -> None:
+        """Create the private folders, or restrict existing ones (setups from
+        before 6.3.4 got the umask's mode)."""
+        for d in self.private_dirs(s):
+            private_dir(d)
+
     @abstractmethod
     def write_config(self, s: Setup) -> None:
-        """Create or merge the agent's config (managed keys only)."""
+        """Create or merge the agent's config (managed keys only). Calls
+        make_private_dirs first."""
 
     @abstractmethod
     def write_runtime(self, s: Setup) -> None:
         """Dockerfile and other generated files in the setup folder."""
 
     def write_all(self, s: Setup) -> None:
-        self.setup_dir(s).mkdir(parents=True, exist_ok=True)
+        self.make_private_dirs(s)
         s.workspace.mkdir(parents=True, exist_ok=True)
         self.write_config(s)
         self.write_runtime(s)
@@ -173,7 +199,6 @@ class Agent(ABC):
                 "GENERATOR_VERSION": VERSION,
                 "PROVIDER_SLUG": e.slug,
                 "SETUP_DIRNAME": self.setup_dirname(e),
-                "TOKEN_ENV_VAR": e.token_env,
                 "CONFLUENCE_SITE": s.confluence_site,
                 **extra,
             }).rstrip("\n"),
@@ -183,7 +208,9 @@ class Agent(ABC):
     def confluence_help(self, s: Setup) -> str:
         """Comment block for the start script's --help."""
         if s.confluence_site:
-            return (f"# Atlassian (Confluence + Jira): {s.confluence_site}, read-only via Atlassian's MCP server.\n"
+            return (f"# Atlassian (Confluence + Jira): {s.confluence_site}, via Atlassian's MCP server.\n"
+                    "#   The write tools are hidden from the agent: that prevents accidental writes,\n"
+                    "#   not those of a misled agent (the login itself can write).\n"
                     f"#   ./{self.start_name(s.endpoint)} confluence-login   log in (SSO/2FA in your browser);\n"
                     "#   once, and again when the login has expired.")
         if self.supports_confluence:

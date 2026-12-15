@@ -60,7 +60,8 @@ if grep -qi "failed" "$resp"; then
   kill "$pid" 2>/dev/null; exit 1
 fi
 if wait "$pid"; then
-  echo "✓ Atlassian connected (Confluence + Jira, read-only). OpenCode refreshes the login itself from now on."
+  echo "✓ Atlassian connected (Confluence + Jira). OpenCode refreshes the login itself from now on."
+  echo "  The write tools are hidden from the agent; the login itself can write too."
 else
   strip_ansi "$log" | tail -n 5
   echo "Error: login failed – run confluence-login again." >&2

@@ -4,21 +4,25 @@
     "config:recommended",
     "helpers:pinGitHubActionDigests"
   ],
-  "description": "Renovate GitHub App. Pull requests go through the required checks; a maintainer merges.",
+  "description": "Renovate GitHub App. Pull requests go through the required checks; a maintainer merges. Every update waits until its release is 3 days old; one without a release timestamp waits for the maintainer (Dependency Dashboard).",
   "timezone": "Europe/Berlin",
   "schedule": [
     "* 0-5 * * 1"
   ],
   "ignorePaths": [
-    "src/mkagentbox/templates/**",
     "tests/**",
     "**/node_modules/**"
   ],
   "labels": [
     "dependencies"
   ],
+  "minimumReleaseAge": "3 days",
+  "minimumReleaseAgeBehaviour": "timestamp-required",
+  "internalChecksFilter": "strict",
   "lockFileMaintenance": {
-    "enabled": true
+    "enabled": true,
+    "description": "uv itself only takes releases that are 3 days old (exclude-newer in pyproject.toml); a lock file has no release timestamp of its own, which timestamp-required would hold forever",
+    "minimumReleaseAge": null
   },
   "customManagers": [
     {
@@ -34,12 +38,12 @@
     },
     {
       "customType": "regex",
-      "description": "uv for CI (scripts/install-uv.sh): version and the sha256 of the release asset are bumped together",
+      "description": "CI tools installed by scripts/install-*.sh (uv, gitleaks); the sha256 sums are rewritten after the bump",
       "managerFilePatterns": [
-        "/^scripts/install-uv\\.sh$/"
+        "/^scripts/install-[^/]+\\.sh$/"
       ],
       "matchStrings": [
-        "# renovate: datasource=(?<datasource>\\S+) depName=(?<depName>\\S+)\\nUV_VERSION=\"(?<currentValue>[^\"]+)\"\\nUV_SHA256_X86_64=\"(?<currentDigest>[a-f0-9]{64})\""
+        "# renovate: datasource=(?<datasource>\\S+) depName=(?<depName>\\S+)(?: extractVersion=(?<extractVersion>\\S+))?[^\\n]*\\n[A-Z_]+_VERSION=\"(?<currentValue>[^\"]+)\""
       ]
     }
   ],
@@ -73,7 +77,57 @@
       "matchPackageNames": [
         "node"
       ],
-      "versioning": "regex:^(?<major>\\d+)-(?<compatibility>bookworm)$"
+      "versioning": "regex:^(?<major>\\d+)-(?<compatibility>bookworm)$",
+      "matchFileNames": [
+        ".github/workflows/**"
+      ]
+    },
+    {
+      "description": "OpenCode template's node image: stay on the trixie variant",
+      "matchDatasources": [
+        "docker"
+      ],
+      "matchPackageNames": [
+        "node"
+      ],
+      "matchFileNames": [
+        "src/mkagentbox/templates/**"
+      ],
+      "versioning": "regex:^(?<major>\\d+)-(?<compatibility>trixie)$"
+    },
+    {
+      "matchDepNames": [
+        "uv"
+      ],
+      "postUpgradeTasks": {
+        "commands": [
+          "bash scripts/install-uv.sh --update-sums"
+        ],
+        "fileFilters": [
+          "scripts/install-uv.sh"
+        ],
+        "executionMode": "update"
+      },
+      "matchManagers": [
+        "custom.regex"
+      ]
+    },
+    {
+      "matchDepNames": [
+        "gitleaks/gitleaks"
+      ],
+      "postUpgradeTasks": {
+        "commands": [
+          "bash scripts/install-gitleaks.sh --update-sums"
+        ],
+        "fileFilters": [
+          "scripts/install-gitleaks.sh"
+        ],
+        "executionMode": "update"
+      },
+      "matchManagers": [
+        "custom.regex"
+      ]
     },
     {
       "description": "CI tooling: digests and minor/patch bumps in one pull request; majors get their own",
@@ -89,6 +143,39 @@
         "pin",
         "pinDigest"
       ]
+    },
+    {
+      "description": "Hermes image: release tags vX.Y.Z only (not main, canary or -desktop)",
+      "matchDatasources": [
+        "docker"
+      ],
+      "matchPackageNames": [
+        "nousresearch/hermes-agent"
+      ],
+      "versioning": "regex:^v(?<major>\\d+)\\.(?<minor>\\d+)\\.(?<patch>\\d+)$"
+    },
+    {
+      "description": "Container images of the setups (templates): one pull request, own label; it raises the patch version and adds the CHANGELOG section (the version bump check), see CONTRIBUTING.md",
+      "matchFileNames": [
+        "src/mkagentbox/templates/**"
+      ],
+      "matchDatasources": [
+        "docker"
+      ],
+      "groupName": "container images",
+      "addLabels": [
+        "container-images"
+      ],
+      "postUpgradeTasks": {
+        "commands": [
+          "bash scripts/bump-version.sh patch --images"
+        ],
+        "fileFilters": [
+          "src/mkagentbox/__init__.py",
+          "CHANGELOG.md"
+        ],
+        "executionMode": "branch"
+      }
     }
   ]
 }

@@ -1,5 +1,7 @@
+import errno
 import os
 import re
+import socket
 import sqlite3
 import stat
 import subprocess
@@ -7,8 +9,10 @@ import sys
 import time
 from pathlib import Path
 
+import pytest
 from ruamel.yaml import YAML
 
+from mkagentbox import files
 from mkagentbox.agents import hermes
 
 
@@ -39,7 +43,7 @@ def test_trustedtokens_with_confluence(run, tmp_path):
     # The browser server's Webapp settings (Hermes' managed config layer), as YAML.
     webapp = re.search(r"printf '(.*?)' > /opt/mkagentbox/webapp/config.yaml", dockerfile).group(1)
     assert YAML(typ="safe").load(webapp.replace("\\n", "\n")) == {
-        "webapp": {"enabled": True, "host": "0.0.0.0", "port": 9120}}
+        "webapp": {"enabled": True, "host": "0.0.0.0", "port": 9120}}  # noqa: S104 - expected config value, not a bind
     assert "webapp" not in c
 
 
@@ -79,11 +83,13 @@ def test_copilot(run, net, tmp_path):
     assert r.code == 0, r.out
     c = load(t, "copilot")
     assert c["model"] == {"provider": "copilot", "default": "gpt-5.4"} and "providers" not in c
-    assert 'TOKEN_ENV_VAR=""' in (t / "start-hermes-copilot.sh").read_text()
+    assert 'PROVIDER_SLUG="copilot"' in (t / "start-hermes-copilot.sh").read_text()
     assert not (t / ".mkagentbox-hermes-copilot" / "data" / ".env").exists()
     net.catalog = Exception("offline")
     r = run("new", "hermes", str(tmp_path / "hc2"), answers="3\nmy-model.1\n\n")
     assert r.code == 0 and load(tmp_path / "hc2", "copilot")["model"]["default"] == "my-model.1"
+    r = run("new", "hermes", str(tmp_path / "hc3"), answers="3\nbad id;\n\n")
+    assert r.code == 1 and "No valid model id entered" in r.out
     r = run("refresh", str(t / "start-hermes-copilot.sh"))
     assert r.code == 0 and "nothing to refresh" in r.out
 
@@ -159,6 +165,105 @@ def test_data_files_that_are_not_regular_files_are_refused(run, tmp_path):
     assert r.code == 1 and "not a regular file" in r.out and "Traceback" not in r.out
 
 
+def test_a_symlink_swapped_in_while_it_is_checked_gives_an_error_message(run, tmp_path, monkeypatch):
+    # Python 3.11/3.12 resolve(): lstat sees the symlink, readlink then fails with
+    # EINVAL because the container has swapped a regular file back (race probe).
+    t = tmp_path / "h"
+    run("new", "hermes", str(t), answers="2\nk\n1\n\n")
+    config = t / ".mkagentbox-hermes-openrouter" / "data" / "config.yaml"
+    config.unlink()
+    config.symlink_to(tmp_path / "victim")
+    is_symlink, readlink = Path.is_symlink, os.readlink
+    # The link is swapped in right after the check, and out again before realpath reads it.
+    monkeypatch.setattr(Path, "is_symlink", lambda p: False if p == config else is_symlink(p))
+
+    def swapped_back(path, *args, **kwargs):
+        if Path(path) == config:
+            raise OSError(errno.EINVAL, os.strerror(errno.EINVAL), str(path))
+        return readlink(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "readlink", swapped_back)
+    r = run("update", str(t))
+    assert r.code == 1 and "is a symlink" in r.out
+
+
+@pytest.mark.parametrize("swapped_in", ["symlink", "folder"])
+def test_a_file_swapped_in_before_the_write_gives_an_error_message(run, tmp_path, monkeypatch, swapped_in):
+    t = tmp_path / "h"
+    run("new", "hermes", str(t), answers="2\nk\n1\n\n")
+    config = t / ".mkagentbox-hermes-openrouter" / "data" / "config.yaml"
+    config.write_text(config.read_text().replace('cwd: "/workspace"', "cwd: ."))   # update writes it
+    victim = tmp_path / "victim"
+    victim.write_text("host file\n")
+    read_text = files.read_text
+
+    def read_then_swap(path):
+        text = read_text(path)
+        if path == config:
+            config.unlink()
+            if swapped_in == "symlink":
+                config.symlink_to(victim)
+            else:
+                config.mkdir()
+        return text
+
+    monkeypatch.setattr(files, "read_text", read_then_swap)
+    r = run("update", str(t))
+    assert r.code == 1 and ("is a symlink" if swapped_in == "symlink" else "not a regular file") in r.out
+    assert victim.read_text() == "host file\n"
+
+
+def test_a_socket_in_data_is_refused(run, tmp_path, monkeypatch):
+    t = tmp_path / "h"
+    run("new", "hermes", str(t), answers="2\nk\n1\n\n")
+    data = t / ".mkagentbox-hermes-openrouter" / "data"
+    (data / "config.yaml").unlink()
+    monkeypatch.chdir(data)                 # a socket path must be short
+    with socket.socket(socket.AF_UNIX) as sock:
+        sock.bind("config.yaml")
+        monkeypatch.chdir(tmp_path)
+        r = run("update", str(t))
+    assert r.code == 1 and "not a regular file" in r.out
+
+
+def test_setup_folder_and_data_are_private(run, tmp_path):
+    old_umask = os.umask(0o022)
+    try:
+        t = tmp_path / "h"
+        run("new", "hermes", str(t), answers="2\nk\n1\n\n")
+        setup = t / ".mkagentbox-hermes-openrouter"
+        workspace = t / "agent-space"
+        mode = lambda p: stat.S_IMODE(p.stat().st_mode)
+        assert mode(setup) == 0o700 and mode(setup / "data") == 0o700
+        # Setups from before 6.3.4: update and refresh restrict them. agent-space/
+        # is left alone (OpenCode's files there are root's, AD-1).
+        workspace.chmod(0o777)
+        for command, answers in (("update", ""), ("refresh", "\n")):
+            setup.chmod(0o755)
+            (setup / "data").chmod(0o755)
+            assert run(command, str(t), answers=answers).code == 0
+            assert mode(setup) == 0o700 and mode(setup / "data") == 0o700
+            assert mode(workspace) == 0o777
+    finally:
+        os.umask(old_umask)
+
+
+def test_a_default_model_with_escape_sequences_is_not_printed(run, tmp_path):
+    # config.yaml is writable from inside the container; its default model is printed on update.
+    t = tmp_path / "h"
+    run("new", "hermes", str(t), answers="2\nk\n1\n\n")
+    config = t / ".mkagentbox-hermes-openrouter" / "data" / "config.yaml"
+    text = config.read_text()
+    assert 'default: "aaa-model"' in text
+    config.write_text(text.replace('default: "aaa-model"', r'default: "\e]0;owned\aevil\e[2J"', 1))
+    for command, answers in (("refresh", "\n"), ("update", "")):
+        r = run(command, str(t), answers=answers)
+        assert r.code == 0 and "\x1b" not in r.out and "\x07" not in r.out
+        assert "not a valid model id – ignored: ?]0;owned?evil?[2J" in r.out
+        assert load(t, "openrouter")["model"]["default"] == "aaa-model"      # setup.json's default wins
+        config.write_text(text.replace('default: "aaa-model"', r'default: "\e]0;owned\aevil\e[2J"', 1))
+
+
 CLEANUP = Path(__file__).resolve().parent.parent / "src" / "mkagentbox" / "templates" / "hermes" / "cleanup-sessions.py"
 
 
@@ -192,7 +297,7 @@ def test_cleanup_sessions_deletes_only_unused_untitled_sessions(tmp_path):
     env = {**os.environ, "HERMES_HOME": str(home), "PATH": f"{bin_}:{os.environ['PATH']}"}
 
     def cleanup(*args):
-        return subprocess.run([sys.executable, str(CLEANUP), *args], env=env, capture_output=True, text=True,
+        return subprocess.run([sys.executable, str(CLEANUP), *args], env=env, capture_output=True, text=True,  # noqa: S603 - runs the script under test, no shell
                               check=False)
 
     r = cleanup("--dry-run")
@@ -204,7 +309,7 @@ def test_cleanup_sessions_deletes_only_unused_untitled_sessions(tmp_path):
         "sessions delete empty-old --yes", "sessions delete blank-title --yes"]
     assert "empty-young" in cleanup("--older-than", "30m", "--dry-run").stdout
     assert cleanup("--older-than", "soon").returncode == 2
-    assert "No sessions yet" in subprocess.run([sys.executable, str(CLEANUP)], capture_output=True, text=True, check=False,
+    assert "No sessions yet" in subprocess.run([sys.executable, str(CLEANUP)], capture_output=True, text=True, check=False,  # noqa: S603 - runs the script under test, no shell
                                                env={**env, "HERMES_HOME": str(tmp_path / "nothing")}).stdout
 
 

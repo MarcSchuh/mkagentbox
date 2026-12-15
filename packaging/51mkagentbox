@@ -2,4 +2,7 @@
 // automatic updates) install mkagentbox updates from its apt repository
 // (https://marcschuh.github.io/mkagentbox, Origin "mkagentbox").
 // Delete this file to update mkagentbox by hand only; upgrades keep it deleted.
-Unattended-Upgrade::Origins-Pattern:: "site=marcschuh.github.io,origin=mkagentbox";
+// Names all fields the repository's Release file has (site, origin, label,
+// component), so it matches this repository only; /etc/apt/preferences.d/
+// mkagentbox keeps every other package from that host out.
+Unattended-Upgrade::Origins-Pattern:: "site=marcschuh.github.io,origin=mkagentbox,label=mkagentbox,component=main";

@@ -1,7 +1,8 @@
-"""The read-only allowlist against Atlassian's published tool names
+"""The allowlist of read/search tools against Atlassian's published tool names
 (support.atlassian.com/atlassian-ai-gateway/docs/supported-tools/)."""
 
 from fnmatch import fnmatchcase
+from pathlib import Path
 
 import pytest
 
@@ -30,3 +31,13 @@ def test_prompt_steers_to_tools_not_web_login():
     hint = confluence.prompt_hint("https://x.atlassian.net", "start-hermes-agent-copilot.sh")
     assert "getJiraIssue" in hint and "web pages need a browser login" in hint
     assert "Only if an atlassian tool itself fails" in hint
+
+
+def test_atlassian_access_is_not_called_read_only():
+    """Only the write tools are hidden; the login itself can write.
+    The agent is still told to only read, without a claim of a lock."""
+    hint = confluence.prompt_hint("https://x.atlassian.net", "start-hermes-copilot.sh")
+    assert "read-only" not in hint and "Only read and search there" in hint
+    src = Path(confluence.__file__).parent
+    for path in ("cli.py", "confluence.py", "agents/base.py", "templates/opencode/confluence-login.sh"):
+        assert "read-only" not in (src / path).read_text().lower(), path

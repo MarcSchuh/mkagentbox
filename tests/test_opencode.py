@@ -1,10 +1,11 @@
 import json
+import os
 import stat
 import subprocess
 
 import pytest
 
-from mkagentbox import VERSION
+from mkagentbox import VERSION, cli
 
 
 def cfg(target, slug):
@@ -14,7 +15,7 @@ def cfg(target, slug):
 def test_trustedtokens_in_git_repo(run, net, tmp_path):
     t = tmp_path / "p"
     t.mkdir()
-    subprocess.run(["git", "init", "-q"], cwd=t, check=True)
+    subprocess.run(["git", "init", "-q"], cwd=t, check=True)  # noqa: S607 - tool from PATH
     r = run("new", "opencode", str(t), answers="1\ntok-123\n2\n\n")
     assert r.code == 0, r.out
     c = cfg(t, "trustedtokens")
@@ -33,7 +34,7 @@ def test_trustedtokens_in_git_repo(run, net, tmp_path):
     assert net.requests[0] == ("https://api.trustedtokens.eu/v1/models", {"Authorization": "Bearer tok-123"})
     start = t / "start-opencode-trustedtokens.sh"
     assert f'GENERATOR_VERSION="{VERSION}"' in start.read_text()
-    subprocess.run(["bash", "-n", str(start)], check=True)
+    subprocess.run(["bash", "-n", str(start)], check=True)  # noqa: S603, S607 - fixed tool from PATH, no shell
     assert (t / ".mkagentbox-opencode-trustedtokens" / ".gitignore").read_text() == "*\n"
     assert "/agent-space/" in (t / ".gitignore").read_text()
     state = json.loads((t / ".mkagentbox-opencode-trustedtokens" / "setup.json").read_text())
@@ -73,7 +74,7 @@ def test_rerun_keeps_manual_keys_and_autoupdate(run, tmp_path):
 
 
 def test_errors(run, net, tmp_path):
-    r = run("new", "opencode", str(tmp_path / "a"), answers="1\n", MKAGENTBOX_LLM_TOKEN="k")
+    r = run("new", "opencode", str(tmp_path / "a"), answers="1\n", MKAGENTBOX_LLM_TOKEN="k")  # noqa: S106 - fake token
     assert r.code == 1 and "No token entered" in r.out          # the environment is not read
     assert not (tmp_path / "a" / ".mkagentbox-opencode-trustedtokens").exists()
     net.models = Exception("boom")
@@ -100,7 +101,7 @@ def test_copilot(run, net, tmp_path):
     assert [(p["effect"], p["resource"]) for p in c["experimental"]["policies"]] == \
         [("deny", "*"), ("allow", "github-copilot")]
     assert not (t / ".mkagentbox-opencode-copilot" / "agent.secret").exists()
-    assert 'TOKEN_ENV_VAR=""' in (t / "start-opencode-copilot.sh").read_text()
+    assert 'PROVIDER_SLUG="copilot"' in (t / "start-opencode-copilot.sh").read_text()
     assert "github.com/login/device" in r.out
     assert all("Authorization" not in h for u, h in net.requests if "models.dev" in u)
     net.catalog = Exception("offline")
@@ -123,7 +124,7 @@ def test_confluence_setup_update_remove(run, tmp_path):
     assert not [k for k in allowed if any(w in k.lower() for w in ("create", "update", "move", "execute", "set"))]
     start = t / "start-opencode-openrouter.sh"
     assert 'CONFLUENCE_SITE="https://example.atlassian.net"' in start.read_text()
-    subprocess.run(["bash", "-n", str(t / ".mkagentbox-opencode-openrouter" / "confluence-login.sh")], check=True)
+    subprocess.run(["bash", "-n", str(t / ".mkagentbox-opencode-openrouter" / "confluence-login.sh")], check=True)  # noqa: S603, S607 - fixed tool from PATH, no shell
 
     path = t / ".mkagentbox-opencode-openrouter" / "opencode.json"
     c["mcp"]["other"] = {"type": "local", "command": ["true"]}
@@ -172,11 +173,11 @@ def test_refresh(run, net, tmp_path):
     r = run("refresh", start)   # gone + no answer: nothing is guessed
     assert r.code == 1 and "No default model selected" in r.out
     net.models = {"data": [{"id": "aaa-model"}, {"id": "zzz-new"}]}
-    r = run("refresh", start, answers="\n", MKAGENTBOX_LLM_TOKEN="env")   # the stored token, never the env
+    r = run("refresh", start, answers="\n", MKAGENTBOX_LLM_TOKEN="env")  # noqa: S106 - fake token; the stored token, never the env
     assert r.code == 0 and net.requests[-1][1]["Authorization"] == "Bearer k"
     secret = t / ".mkagentbox-opencode-trustedtokens" / "agent.secret"
     secret.unlink()
-    r = run("refresh", start, MKAGENTBOX_LLM_TOKEN="env")    # no token: asked for, nothing from the env
+    r = run("refresh", start, MKAGENTBOX_LLM_TOKEN="env")  # noqa: S106 - fake token; the stored token, never the env
     assert r.code == 1 and "No token stored" in r.out and "No token entered" in r.out
     r = run("refresh", start, answers="asked\n\n")           # asked, checked and stored
     assert r.code == 0 and "Token stored" in r.out and secret.read_text() == "asked\n"
@@ -189,7 +190,7 @@ def test_update_keeps_the_token(run, tmp_path):
     secret = t / ".mkagentbox-opencode-trustedtokens" / "agent.secret"
     r = run("update", str(t))                       # kept
     assert r.code == 0 and secret.read_text() == "k\n" and "Token stored" not in r.out and "without" not in r.out
-    r = run("update", str(t), MKAGENTBOX_LLM_TOKEN="new")   # the environment is not read
+    r = run("update", str(t), MKAGENTBOX_LLM_TOKEN="new")  # noqa: S106 - fake token; the environment is not read
     assert r.code == 0 and secret.read_text() == "k\n"
     secret.unlink()
     r = run("update", str(t))                       # none: the setup is still updated, with a hint
@@ -200,6 +201,21 @@ def test_update_keeps_the_token(run, tmp_path):
     secret.symlink_to(victim)
     r = run("update", str(t))
     assert r.code == 1 and "symlink" in r.out and victim.read_text() == "host file\n"
+
+
+def test_the_setup_folder_is_private(run, tmp_path):
+    t = tmp_path / "p"
+    setup = t / ".mkagentbox-opencode-openrouter"
+    old_umask = os.umask(0o022)
+    try:
+        run("new", "opencode", str(t), answers="2\nk\n1\n\n")
+        assert stat.S_IMODE(setup.stat().st_mode) == 0o700
+        assert stat.S_IMODE((t / "agent-space").stat().st_mode) == 0o755      # not touched (AD-1)
+        setup.chmod(0o755)                                                    # a setup from before 6.3.4
+        assert run("refresh", str(t), answers="\n").code == 0
+        assert stat.S_IMODE(setup.stat().st_mode) == 0o700
+    finally:
+        os.umask(old_umask)
 
 
 def test_token_command(run, net, tmp_path):
@@ -249,3 +265,14 @@ def test_update_handles_every_setup_in_a_folder(run, tmp_path):
     r = run("update", str(t))
     assert r.code == 0 and "2 setup(s) updated" in r.out
     assert "start-opencode-trustedtokens.sh" in r.out and "start-opencode-openrouter.sh" in r.out
+
+
+def test_main_exit_codes(run, monkeypatch, capsys):
+    r = run()
+    assert r.code == 1 and "usage: mkagentbox" in r.out           # no command: the help
+    monkeypatch.setattr(cli, "cmd_web", lambda: (_ for _ in ()).throw(KeyboardInterrupt()))
+    assert run("web").code == 130
+    monkeypatch.setattr(cli, "cmd_web", lambda: (_ for _ in ()).throw(cli.Abort("broken")))
+    assert cli.main(["web"]) == 1
+    captured = capsys.readouterr()
+    assert "✗ Error: broken" in captured.err and "broken" not in captured.out

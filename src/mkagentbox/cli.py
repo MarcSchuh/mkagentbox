@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import calendar
 import contextlib
 import io
 import os
@@ -10,7 +11,7 @@ import re
 import subprocess
 import sys
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from pathlib import Path
 
 from mkagentbox import VERSION, confluence, gitignore, models, state
@@ -19,7 +20,18 @@ from mkagentbox.agents.base import SECRET_FILE
 from mkagentbox.endpoints import ENDPOINTS
 from mkagentbox.files import read_header_var
 from mkagentbox.state import WORKSPACE_DIRNAME, Setup
-from mkagentbox.ui import Abort, ask, ask_secret, bold, choose, dim, info, ok, warn
+from mkagentbox.ui import (
+    Abort,
+    ask,
+    ask_secret,
+    bold,
+    choose,
+    dim,
+    info,
+    ok,
+    printable,
+    warn,
+)
 
 DESCRIPTION = """\
 Generates a Docker sandbox per project and LLM endpoint in which a coding agent
@@ -35,8 +47,8 @@ commands:
   update <path>...        regenerate setups with this version (non-interactive)
   refresh <path>...       reload the endpoint's model list and choose the default
                           model (Enter keeps the current one)
-  web                     list the running browser servers (./start-… web) and
-                          their addresses
+  web                     list the running browser servers (./start-… web), their
+                          addresses, autostart and old images
   autoupdate <script>     run by the start scripts on every start: update to this
                           version if newer, reload the model list once a day
   <path> is a start script or a folder (= every generated start-*.sh in it)
@@ -55,44 +67,54 @@ environment (optional):
 
 
 # --- shared steps ---------------------------------------------------------------
-def pick_models(agent: Agent, s: Setup, token: str | None, previous: str = "",
-                ids: list[str] | None = None) -> tuple[list[str], str]:
-    """(model ids, default). previous: the current default (refresh) – preselected
-    in the menu, Enter keeps it. ids: the endpoint's models if already loaded
-    (ask_token)."""
+def load_model_ids(agent: Agent, s: Setup, token: str | None) -> list[str]:
+    """The endpoint's models, or the Copilot catalog ([] if unreachable)."""
     e = s.endpoint
-    if ids is not None:
-        if not ids:
-            raise Abort("No models found in the response.")
-        ok(f"{len(ids)} models found.")
-    elif e.is_copilot:
+    if e.is_copilot:
         info(f"Loading the GitHub Copilot model catalog from {models.MODELS_DEV_URL} ...")
         ids = models.copilot_models()
         if ids:
             ok(f"{len(ids)} Copilot models in the catalog {dim('(availability depends on your Copilot plan/org policy)')}")
         else:
             warn("Copilot model catalog not available.")
-    else:
-        info(f"Loading model list from {e.base_url}/models ...")
-        try:
-            ids = models.endpoint_models(e, token or "")
-        except models.FetchError as exc:
-            raise Abort(f"Model list could not be loaded (check network/VPN; a new token: "
-                        f"mkagentbox token {agent.start_script(s)}): {exc}") from exc
-        if not ids:
-            raise Abort("No models found in the response.")
-        ok(f"{len(ids)} models found.")
+        return ids
+    info(f"Loading model list from {e.base_url}/models ...")
+    try:
+        ids = models.endpoint_models(e, token or "")
+    except models.FetchError as exc:
+        raise Abort(f"Model list could not be loaded (check network/VPN; a new token: "
+                    f"mkagentbox token {agent.start_script(s)}): {exc}") from exc
+    return checked_ids(ids)
 
+
+def checked_ids(ids: list[str]) -> list[str]:
+    if not ids:
+        raise Abort("No models found in the response.")
+    ok(f"{len(ids)} models found.")
+    return ids
+
+
+def choose_default(agent: Agent, ids: list[str], previous: str) -> str:
+    """The default model from ids; previous is preselected, Enter keeps it."""
+    current = ids.index(previous) if previous in ids else None
+    if previous and current is None:
+        warn(f"Default model '{previous}' is no longer offered – please choose a new one.")
+    idx = choose(f"Which should be the default model for this {agent.title} instance?", ids,
+                 "Default model (number): ", default=current)
+    if idx is None:
+        raise Abort("No default model selected.")
+    ok(f"Default model: {bold(ids[idx])}" + (f" {dim('(unchanged)')}" if idx == current else ""))
+    return ids[idx]
+
+
+def pick_models(agent: Agent, s: Setup, token: str | None, previous: str = "",
+                ids: list[str] | None = None) -> tuple[list[str], str]:
+    """(model ids, default). previous: the current default (refresh) – preselected
+    in the menu, Enter keeps it. ids: the endpoint's models if already loaded
+    (ask_token)."""
+    ids = checked_ids(ids) if ids is not None else load_model_ids(agent, s, token)
     if ids:
-        current = ids.index(previous) if previous in ids else None
-        if previous and current is None:
-            warn(f"Default model '{previous}' is no longer offered – please choose a new one.")
-        idx = choose(f"Which should be the default model for this {agent.title} instance?", ids,
-                     "Default model (number): ", default=current)
-        if idx is None:
-            raise Abort("No default model selected.")
-        ok(f"Default model: {bold(ids[idx])}" + (f" {dim('(unchanged)')}" if idx == current else ""))
-        return ids, ids[idx]
+        return ids, choose_default(agent, ids, previous)
     if not agent.copilot_needs_default:
         info(f"No default model set – choose one in {agent.title} after the login.")
         return [], ""
@@ -147,7 +169,9 @@ def update_token(agent: Agent, s: Setup) -> bool:
 def ask_site(current: str = "") -> str:
     """Ask for the Atlassian site; asks again on invalid input. Enter keeps
     current; "none" removes it. Returns the normalized site ("" = none)."""
-    print(f"\n{bold('Connect Atlassian Cloud – Confluence + Jira, read-only, via Atlassian’s MCP server?')}")
+    print(f"\n{bold('Connect Atlassian Cloud – Confluence + Jira, via Atlassian’s MCP server?')}")
+    print(dim("The write tools are hidden from the agent: that prevents accidental writes,\n"
+              "not those of a misled agent (the login itself can write; see SECURITY.md)."))
     if current:
         print(f"Currently connected: {current}")
     prompt = ("Site (Enter = keep, none = remove): " if current
@@ -165,7 +189,7 @@ def ask_site(current: str = "") -> str:
 def ask_confluence(agent: Agent, s: Setup) -> str:
     site = ask_site()
     if site:
-        ok(f"Atlassian (Confluence + Jira): {site} {dim(f'(read-only; log in once: ./{agent.start_name(s.endpoint)} confluence-login)')}")
+        ok(f"Atlassian (Confluence + Jira): {site} {dim(f'(write tools hidden; log in once: ./{agent.start_name(s.endpoint)} confluence-login)')}")
     else:
         info("Atlassian (Confluence + Jira): not connected.")
     return site
@@ -191,11 +215,12 @@ def summary(agent: Agent, s: Setup, repo: Path | None) -> None:
     if login:
         print(login + "\n")
     if s.confluence_site:
-        print(f"""{bold(f'Atlassian – Confluence + Jira ({s.confluence_site}, read-only) – log in once:')}
+        print(f"""{bold(f'Atlassian – Confluence + Jira ({s.confluence_site}, write tools hidden) – log in once:')}
   ./{start} confluence-login
   {dim('Log in in your browser (SSO/2FA). The browser then fails to open http://127.0.0.1:…/callback?… –')}
   {dim('copy that address and paste it into the terminal where confluence-login waits.')}
-  {dim('Page and issue contents go to the LLM provider.')}
+  {dim('The write tools are hidden from the agent: that prevents accidental writes, not those of')}
+  {dim('a misled agent (the login itself can write). Page and issue contents go to the LLM provider.')}
 """)
     if agent.token_required(e):
         print(f"{bold('Token:')}  stored in {agent.setup_dirname(e)}/{SECRET_FILE} (mode 600); "
@@ -341,7 +366,7 @@ def cmd_atlassian(paths: list[str]) -> None:
         s.confluence_site = site
         agent.write_all(s)
         if site:
-            ok(f"Atlassian (Confluence + Jira): {site} {dim(f'(read-only; log in once: ./{script.name} confluence-login)')}")
+            ok(f"Atlassian (Confluence + Jira): {site} {dim(f'(write tools hidden; log in once: ./{script.name} confluence-login)')}")
         else:
             ok("Atlassian (Confluence + Jira): removed.")
 
@@ -406,32 +431,60 @@ def autoupdate_models(agent: Agent, script: Path) -> None:
     state.save(s, agent.setup_dir(s))
 
 
+WEB_IMAGE_MAX_AGE_DAYS = 7
+
+
 def cmd_web() -> None:
     """List the browser servers the start scripts started (`web`), by their label."""
-    fmt = '{{.Label "mkagentbox.web"}}\t{{.Label "mkagentbox.setup"}}\t{{.Ports}}'
+    fmt = '{{.ID}}\t{{.Label "mkagentbox.web"}}\t{{.Label "mkagentbox.setup"}}\t{{.Ports}}'
     try:
-        out = subprocess.run(["docker", "ps", "--filter", "label=mkagentbox.web", "--format", fmt],
+        out = subprocess.run(["docker", "ps", "--filter", "label=mkagentbox.web", "--format", fmt],  # noqa: S603, S607 - fixed command, docker from PATH
                              capture_output=True, text=True, check=True).stdout
     except FileNotFoundError as exc:
         raise Abort("docker is not installed.") from exc
     except subprocess.CalledProcessError as exc:
         raise Abort(f"docker ps failed: {exc.stderr.strip()}") from exc
     # The setup path comes last but one; split from both ends, it may hold tabs.
-    rows = [(line.split("\t", 1)[0], *line.split("\t", 1)[1].rsplit("\t", 1))
-            for line in out.splitlines() if line.count("\t") >= 2]
+    rows = [(*line.split("\t", 2)[:2], *line.split("\t", 2)[2].rsplit("\t", 1))
+            for line in out.splitlines() if line.count("\t") >= 3]
     if not rows:
         info("No browser servers running. Start one: ./start-<agent>-<endpoint>.sh web")
         return
-    for host, setup, ports in sorted(rows, key=lambda r: r[1]):
+    details = web_details([row[0] for row in rows])
+    for cid, host, setup, ports in sorted(rows, key=lambda r: r[2]):
         port = re.search(r"127\.0\.0\.1:(\d+)->", ports)
         address = f"http://{host}:{port.group(1)}/" if port else "(no port)"
-        print(f"{bold(printable(address))}  {printable(setup)}")
+        policy, created = details.get(cid, ("", None))
+        autostart = "  (autostart)" if policy == "unless-stopped" else ""
+        print(f"{bold(printable(address))}  {printable(setup)}{autostart}")
+        # The image is only updated when the start script starts the server;
+        # docker's restarts (autostart) keep the container and its image.
+        days = int((time.time() - created) // 86400) if created is not None else 0
+        if days >= WEB_IMAGE_MAX_AGE_DAYS:
+            print(f"    ! Image last checked for updates {days} days ago – to update: ./start-… stop, then web")
     print(dim("A login link: ./start-… web in that project folder; stop: ./start-… stop"))
 
 
-def printable(text: str) -> str:
-    """Folder names may hold control characters; keep them off the terminal."""
-    return "".join(c if c.isprintable() else "?" for c in text)
+def web_details(ids: list[str]) -> dict[str, tuple[str, float | None]]:
+    """Restart policy and creation time (epoch) of the server containers by
+    their id as `docker ps` shows it; nothing for those docker cannot inspect."""
+    fmt = "{{.Id}}\t{{.HostConfig.RestartPolicy.Name}}\t{{.Created}}"
+    try:
+        out = subprocess.run(["docker", "container", "inspect", "-f", fmt, *ids],  # noqa: S603, S607 - fixed command, docker from PATH
+                             capture_output=True, text=True, check=False).stdout
+    except OSError:
+        return {}
+    details: dict[str, tuple[str, float | None]] = {}
+    for line in out.splitlines():
+        full_id, policy, created = (line.split("\t") + ["", ""])[:3]
+        try:
+            when: float | None = calendar.timegm(time.strptime(created[:19], "%Y-%m-%dT%H:%M:%S"))
+        except ValueError:
+            when = None
+        for cid in ids:
+            if cid and full_id.startswith(cid):
+                details[cid] = (policy, when)
+    return details
 
 
 def cmd_autoupdate(path: str) -> int:
@@ -455,7 +508,7 @@ def cmd_autoupdate(path: str) -> int:
     return 0 if not script.is_file() or script.read_bytes() != before else 1
 
 
-def main(argv: list[str] | None = None) -> int:
+def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="mkagentbox", description=DESCRIPTION,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--version", action="version", version=VERSION)
@@ -463,40 +516,47 @@ def main(argv: list[str] | None = None) -> int:
     p_new = sub.add_parser("new", help="create a setup (interactive)")
     p_new.add_argument("agent", choices=sorted(AGENTS))
     p_new.add_argument("target", help="project folder (created if missing)")
-    p_tok = sub.add_parser("token", help="enter a new token (hidden input)")
-    p_tok.add_argument("paths", nargs="+", metavar="path")
-    p_at = sub.add_parser("atlassian", help="connect, change or remove Atlassian (Confluence + Jira)")
-    p_at.add_argument("paths", nargs="+", metavar="path")
-    p_up = sub.add_parser("update", help="regenerate setups (non-interactive)")
-    p_up.add_argument("paths", nargs="+", metavar="path")
-    p_re = sub.add_parser("refresh", help="reload the model list, choose the default model")
-    p_re.add_argument("paths", nargs="+", metavar="path")
-    sub.add_parser("web", help="list the running browser servers and their addresses")
+    for name, help_text in (("token", "enter a new token (hidden input)"),
+                            ("atlassian", "connect, change or remove Atlassian (Confluence + Jira)"),
+                            ("update", "regenerate setups (non-interactive)"),
+                            ("refresh", "reload the model list, choose the default model")):
+        sub.add_parser(name, help=help_text).add_argument("paths", nargs="+", metavar="path")
+    sub.add_parser("web", help="list the running browser servers, their addresses and autostart")
     p_au = sub.add_parser("autoupdate", help="run by the start scripts: update the setup to this version, "
                                              "refresh the model list once a day")
     p_au.add_argument("script")
+    return parser
+
+
+def run_command(args: argparse.Namespace) -> int | None:
+    """Runs the chosen command; None: no command given."""
+    commands: dict[str, Callable[[], object]] = {
+        "new": lambda: cmd_new(args.agent, args.target),
+        "token": lambda: cmd_token(args.paths),
+        "atlassian": lambda: cmd_atlassian(args.paths),
+        "update": lambda: cmd_update(args.paths),
+        "refresh": lambda: cmd_refresh(args.paths),
+        "web": cmd_web,
+    }
+    if args.command == "autoupdate":
+        return cmd_autoupdate(args.script)
+    if args.command not in commands:
+        return None
+    commands[args.command]()
+    return 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = build_parser()
     args = parser.parse_args(argv)
     try:
-        if args.command == "new":
-            cmd_new(args.agent, args.target)
-        elif args.command == "token":
-            cmd_token(args.paths)
-        elif args.command == "atlassian":
-            cmd_atlassian(args.paths)
-        elif args.command == "update":
-            cmd_update(args.paths)
-        elif args.command == "refresh":
-            cmd_refresh(args.paths)
-        elif args.command == "web":
-            cmd_web()
-        elif args.command == "autoupdate":
-            return cmd_autoupdate(args.script)
-        else:
-            parser.print_help()
-            return 1
+        code = run_command(args)
     except Abort as exc:
         print(f"✗ Error: {exc}", file=sys.stderr)
         return 1
     except KeyboardInterrupt:
         return 130
-    return 0
+    if code is None:
+        parser.print_help()
+        return 1
+    return code

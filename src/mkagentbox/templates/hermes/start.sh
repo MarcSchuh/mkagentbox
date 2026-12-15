@@ -14,15 +14,22 @@
 #                                   --older-than 30m|3h|2d changes the age
 #   ./@@START@@ bash                shell in the container (any command in the image works)
 #   ./@@START@@ web [--port N]      Hermes' Webapp in the browser (in the background)
+#   ./@@START@@ web --autostart     ... and start it again when the computer boots
+#                                   (kept; web --no-autostart turns it off)
 #   ./@@START@@ stop                stop the browser server
 #   ./@@START@@ --help              this help
 # Anything else is passed to 'hermes' (e.g. ./@@START@@ hermes --help).
 #
 # Browser: 'web' starts this setup's Hermes gateway with its Webapp in the
 # background (port on 127.0.0.1 only, password required) and prints its address and user; the
-# password (@@SETUP_DIRNAME@@/web.secret, generated, mode 600) is shown once. The port is
+# password (@@SETUP_DIRNAME@@/web.secret, generated, mode 600) is shown once; the
+# login cookies are signed with a secret of their own (web.cookie-secret). The port is
 # kept in @@SETUP_DIRNAME@@/web.port; --port N picks another one. While it runs,
 # ./@@START@@ and ./@@START@@ --tui open in the same container.
+# Autostart (kept in @@SETUP_DIRNAME@@/web.autostart): Docker starts the server
+# again after a reboot, with the same image (no update) until stop and web;
+# stop stops it for good. Rootless Docker only starts at boot with:
+# loginctl enable-linger $USER
 #
 @@AUTH_HELP@@
 #
@@ -35,8 +42,10 @@
 # VPN/intranet); approvals.mode is "off" (no prompts).
 #
 # Image: built locally from @@SETUP_DIRNAME@@/Dockerfile on top of
-# @@DEFAULT_IMAGE@@; every start checks for a newer base image.
-# Pin another base image: HERMES_IMAGE=<image>:<tag> ./@@START@@
+# @@DEFAULT_IMAGE@@
+# (pinned by digest; a new Hermes release arrives with a new mkagentbox release).
+# Another base image: HERMES_IMAGE=<image>:<tag> ./@@START@@ – then without a
+# pin: every start checks it for a newer version (docker build --pull).
 # Reload the model list: mkagentbox refresh <this file>. Re-apply settings:
 # mkagentbox update <this file>. When a newer mkagentbox is installed, the
 # script does that itself on start; MKAGENTBOX_AUTO_UPDATE=0 turns it off.
@@ -73,7 +82,7 @@ LAUNCH='cd /workspace && if [ "$#" -gt 0 ] && command -v "$1" >/dev/null 2>&1; t
 web_attachable() { [ "$#" -eq 0 ] || { [ "$#" -eq 1 ] && [ "$1" = "--tui" ]; }; }
 web_attach() {
   echo "==> Hermes Webapp of this setup is running (browser) – opening Hermes in its container."
-  exec "$ENGINE" exec "${WEB_EXEC_FLAGS[@]}" "$WEB_CONTAINER" bash -c "$LAUNCH" hermes-launch "$@"
+  exec docker exec "${WEB_EXEC_FLAGS[@]}" "$WEB_CONTAINER" bash -c "$LAUNCH" hermes-launch "$@"
 }
 # With a password the Webapp has no login link, only its login form. The password is shown
 # once, when it is generated; the browser keeps the login.
@@ -133,37 +142,47 @@ if [ "${1:-}" = "cleanup-sessions" ]; then
   set -- python3 /opt/mkagentbox/cleanup-sessions.py "$@"
 fi
 
-command -v "$ENGINE" >/dev/null 2>&1 || die "$ENGINE is not installed."
+command -v docker >/dev/null 2>&1 || die "docker is not installed."
 
 # --- image ----------------------------------------------------------------------
 # A local image on top of the official one ($SETUP_DIRNAME/Dockerfile).
-# Auto-update: every start rebuilds with --pull – an unchanged base image is a
-# cache hit, a new one is pulled and the previous images are removed (skipped
-# while in use). Offline the local image is used. The trailing space
-# in the tag input keeps the tags of earlier versions (no rebuild).
+# Pinned by digest (the default): a digest names fixed content, so an existing
+# local image is used as it is; a new pin comes with a new Dockerfile and so a
+# new tag. Without a digest (HERMES_IMAGE=<image>:<tag>) every start rebuilds
+# with --pull – an unchanged base image is a cache hit, a new one is pulled and
+# the previous images are removed (skipped while in use). Offline the local
+# image is used. The trailing space in the tag input keeps the tags of earlier
+# versions (no rebuild).
 TAG="mkagentbox-hermes:$( { cat "$DOCKERFILE"; printf '%s ' "$BASE_IMAGE"; } | hash12)"
-OLD_ID="$("$ENGINE" image inspect -f '{{.Id}}' "$TAG" 2>/dev/null || true)"
-OLD_BASE_ID="$("$ENGINE" image inspect -f '{{.Id}}' "$BASE_IMAGE" 2>/dev/null || true)"
-if [ -z "$OLD_ID" ]; then
-  echo "==> Building the local image $TAG on $BASE_IMAGE (first start takes a while) ..."
-else
-  echo "==> Checking for image updates: $BASE_IMAGE ..."
-fi
-if ! BUILD_LOG="$("$ENGINE" build --pull -q --build-arg BASE_IMAGE="$BASE_IMAGE" -t "$TAG" - < "$DOCKERFILE" 2>&1)"; then
+OLD_ID="$(docker image inspect -f '{{.Id}}' "$TAG" 2>/dev/null || true)"
+OLD_BASE_ID="$(docker image inspect -f '{{.Id}}' "$BASE_IMAGE" 2>/dev/null || true)"
+case "$BASE_IMAGE" in
+  *@sha256:*) PULL="" ;;
+  *)          PULL="--pull" ;;
+esac
+if [ -z "$OLD_ID" ] || [ -n "$PULL" ]; then
   if [ -z "$OLD_ID" ]; then
-    printf '%s\n' "$BUILD_LOG" | tail -n 20 >&2
-    die "could not build $TAG and there is no local copy."
+    echo "==> Building the local image $TAG on $BASE_IMAGE (first start takes a while) ..."
+  else
+    echo "==> Checking for image updates: $BASE_IMAGE ..."
   fi
-  echo "! Could not check for updates (offline?) – using the local image." >&2
+  # shellcheck disable=SC2086 # PULL is one word or none
+  if ! BUILD_LOG="$(docker build $PULL -q --build-arg BASE_IMAGE="$BASE_IMAGE" -t "$TAG" - < "$DOCKERFILE" 2>&1)"; then
+    if [ -z "$OLD_ID" ]; then
+      printf '%s\n' "$BUILD_LOG" | tail -n 20 >&2
+      die "could not build $TAG and there is no local copy."
+    fi
+    echo "! Could not check for updates (offline?) – using the local image." >&2
+  fi
 fi
-NEW_ID="$("$ENGINE" image inspect -f '{{.Id}}' "$TAG" 2>/dev/null || true)"
-NEW_BASE_ID="$("$ENGINE" image inspect -f '{{.Id}}' "$BASE_IMAGE" 2>/dev/null || true)"
+NEW_ID="$(docker image inspect -f '{{.Id}}' "$TAG" 2>/dev/null || true)"
+NEW_BASE_ID="$(docker image inspect -f '{{.Id}}' "$BASE_IMAGE" 2>/dev/null || true)"
 if [ -n "$OLD_ID" ] && [ "$OLD_ID" != "$NEW_ID" ]; then
   echo "==> Image updated – removing the previous version."
-  "$ENGINE" image rm "$OLD_ID" >/dev/null 2>&1 || true
+  docker image rm "$OLD_ID" >/dev/null 2>&1 || true
 fi
 if [ -n "$OLD_BASE_ID" ] && [ "$OLD_BASE_ID" != "$NEW_BASE_ID" ]; then
-  "$ENGINE" image rm "$OLD_BASE_ID" >/dev/null 2>&1 || true
+  docker image rm "$OLD_BASE_ID" >/dev/null 2>&1 || true
 fi
 IMAGE="$TAG"
 # Copilot without a token: Hermes would only print "No usable credentials".
@@ -183,12 +202,12 @@ if [ -t 0 ]; then TTY_FLAGS+=(-t); fi
 # -e NAME without a value: docker takes it from the environment, so the token
 # does not show up in the host's process list. Copilot: the login in data/.env.
 ENV_FLAGS=()
-if [ -n "$TOKEN_ENV_VAR" ]; then ENV_FLAGS+=(-e "$TOKEN_ENV_VAR"); fi
+if [ "$PROVIDER_SLUG" != "copilot" ]; then ENV_FLAGS+=(-e MKAGENTBOX_LLM_TOKEN); fi
 # OpenRouter: a model switch (/model, 'model' wizard) can resolve to Hermes'
 # built-in "openrouter" provider, which reads OPENROUTER_API_KEY. Same token,
 # so the switch does not end in "No LLM provider configured".
 if [ "$PROVIDER_SLUG" = "openrouter" ]; then
-  OPENROUTER_API_KEY="${!TOKEN_ENV_VAR}"
+  OPENROUTER_API_KEY="$MKAGENTBOX_LLM_TOKEN"
   export OPENROUTER_API_KEY
   ENV_FLAGS+=(-e OPENROUTER_API_KEY)
 fi
@@ -196,14 +215,21 @@ fi
 # Browser: a non-loopback bind (0.0.0.0, needed behind docker's port mapping)
 # requires a login; the Webapp's password login (Hermes' dashboard sign-in)
 # takes it from these variables (by name, not written to data/.env). The secret
-# signs the session cookies, so a login survives a restart.
+# signs the session cookies, so a login survives a restart; it is a random value
+# of its own (web.cookie-secret, mode 600, not mounted), not the password.
 # HERMES_MANAGED_DIR: the Webapp settings in the image (Dockerfile) as Hermes'
 # managed config layer – only here, so other containers never open the listener.
 if [ "$WEB" = "1" ]; then
   web_load_secret create
   HERMES_DASHBOARD_BASIC_AUTH_USERNAME=mkagentbox
   HERMES_DASHBOARD_BASIC_AUTH_PASSWORD="$WEB_PASSWORD"
-  HERMES_DASHBOARD_BASIC_AUTH_SECRET="$WEB_PASSWORD"
+  COOKIE_SECRET_FILE="$SETUP_DIR/web.cookie-secret"
+  [ -L "$COOKIE_SECRET_FILE" ] && die "$COOKIE_SECRET_FILE is a symlink – not reading through it. Remove it and start again."
+  [ -s "$COOKIE_SECRET_FILE" ] || web_new_secret "$COOKIE_SECRET_FILE"
+  chmod 600 "$COOKIE_SECRET_FILE"
+  HERMES_DASHBOARD_BASIC_AUTH_SECRET="$(tr -d '\n' < "$COOKIE_SECRET_FILE")"
+  [[ "$HERMES_DASHBOARD_BASIC_AUTH_SECRET" =~ ^[A-Za-z0-9._-]{16,}$ ]] \
+    || die "$COOKIE_SECRET_FILE must hold at least 16 letters or digits – delete it and start again."
   export HERMES_DASHBOARD_BASIC_AUTH_USERNAME HERMES_DASHBOARD_BASIC_AUTH_PASSWORD HERMES_DASHBOARD_BASIC_AUTH_SECRET
   web_run ${ENV_FLAGS[@]+"${ENV_FLAGS[@]}"} \
     -e HERMES_DASHBOARD_BASIC_AUTH_USERNAME -e HERMES_DASHBOARD_BASIC_AUTH_PASSWORD -e HERMES_DASHBOARD_BASIC_AUTH_SECRET \
@@ -222,7 +248,7 @@ echo "==> Image: $IMAGE ($BASE_IMAGE + sudo) · Workspace: agent-space · State:
 # bash wrapper pins the cwd to /workspace; a first argument that is an
 # executable in the image (bash, python, hermes) runs directly, anything else
 # goes to 'hermes'.
-exec "$ENGINE" run --rm "${TTY_FLAGS[@]}" ${ENV_FLAGS[@]+"${ENV_FLAGS[@]}"} \
+exec docker run --rm "${TTY_FLAGS[@]}" ${ENV_FLAGS[@]+"${ENV_FLAGS[@]}"} \
   -e HERMES_UID="$(id -u)" -e HERMES_GID="$(id -g)" \
   -v "$WORKSPACE_DIR":/workspace \
   -v "$DATA_DIR":/opt/data \

@@ -7,7 +7,7 @@ import pytest
 from mkagentbox import VERSION, cli, files
 
 
-def setup(run, tmp_path, agent="opencode", answers="1\n1\n\n", token="tok"):
+def setup(run, tmp_path, agent="opencode", answers="1\n1\n\n", token="tok"):  # noqa: S107 - fake token
     t = tmp_path / agent
     if token:   # the token is asked right after the endpoint
         answers = answers.replace("\n", f"\n{token}\n", 1)
@@ -109,7 +109,7 @@ def test_model_check_skipped_quietly(run, tmp_path, net, case):
     if case == "no token":
         next(script.parent.glob(".mkagentbox-*/agent.secret")).unlink()
     before = len(net.requests)
-    r = run("autoupdate", str(script), MKAGENTBOX_LLM_TOKEN="tok")   # never taken from the shell
+    r = run("autoupdate", str(script), MKAGENTBOX_LLM_TOKEN="tok")  # noqa: S106 - fake token; never taken from the shell
     assert r.code == 1 and r.out == ""
     if case == "no token":
         assert len(net.requests) == before
@@ -123,7 +123,7 @@ def test_not_a_start_script(run, tmp_path):
 
 def test_update_keeps_the_stored_token(run, tmp_path):
     # A token exported in the shell (maybe another endpoint's) must not replace it.
-    script, _ = setup(run, tmp_path, token="stored")
+    script, _ = setup(run, tmp_path, token="stored")  # noqa: S106 - fake token
     set_generator(script, "5.0.0")
-    assert run("autoupdate", str(script), MKAGENTBOX_LLM_TOKEN="other").code == 0
+    assert run("autoupdate", str(script), MKAGENTBOX_LLM_TOKEN="other").code == 0  # noqa: S106 - fake token
     assert (script.parent / ".mkagentbox-opencode-trustedtokens" / "agent.secret").read_text() == "stored\n"
