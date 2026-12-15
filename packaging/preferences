@@ -1,0 +1,16 @@
+Explanation: Installed by the mkagentbox package, see apt_preferences(5).
+Explanation: The apt repository's host (marcschuh.github.io, GitHub Pages)
+Explanation: serves what its owner publishes there. From that host only
+Explanation: mkagentbox gets the normal priority (500).
+Package: mkagentbox
+Pin: origin "marcschuh.github.io"
+Pin-Priority: 500
+
+Explanation: Every other package from that host gets priority 1: installed
+Explanation: only if no other source has it and it is not installed yet, and
+Explanation: never upgraded from there. To use another package from this host,
+Explanation: give it its own record in a file that sorts before this one, e.g.
+Explanation: /etc/apt/preferences.d/00-local (the first matching record wins).
+Package: *
+Pin: origin "marcschuh.github.io"
+Pin-Priority: 1

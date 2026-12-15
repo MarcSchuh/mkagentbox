@@ -3,12 +3,17 @@
 # repository on GitHub Pages (noble + resolute), then a check that apt
 # installs it and that unattended-upgrades updates the previous version.
 # Required checks for pull requests (ruleset of main): test, lint,
-# test (bash 3.2), install (24.04), install (26.04).
-# Mutation tests: weekly and on demand (Actions -> ci -> Run workflow).
+# test (bash 3.2), install (24.04), install (26.04). Not required (yet):
+# secret scan, dependency audit, version bump (pull requests only: a change
+# to src/ or packaging/ raises VERSION, see CONTRIBUTING.md).
+# Mutation tests: weekly and on demand (Actions -> ci -> Run workflow); the
+# dependency audit runs weekly too (new advisories need no new commit).
 # Secret APT_SIGNING_KEY (environment "release", tags v* only): the private
 # key that signs the apt repository (scripts/github-setup.sh creates it).
-# Supply chain: actions are pinned by commit, images by digest, uv by version
-# and sha256 (scripts/install-uv.sh); Renovate (renovate.json) bumps them.
+# Supply chain: actions are pinned by commit, images by digest, uv and gitleaks
+# by version and sha256 (scripts/install-uv.sh, scripts/install-gitleaks.sh),
+# pip-audit by uv.lock; Renovate (renovate.json) bumps them. The setups'
+# images (src/mkagentbox/templates) are pinned by digest too.
 name: ci
 
 on:
@@ -37,7 +42,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     container:
-      image: node:24-bookworm@sha256:49f7adaf9f1574bc45c20ea317139b39a59d7e758d0e93745e112fd85cb42623
+      image: node:24-bookworm@sha256:2eff7bfe375e165896a9398f15ec98647a1882909c9fb31fca16dd3e1dfe3624
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -55,6 +60,10 @@ jobs:
           git config --global --add safe.directory "$PWD"
           scripts/build-deb.sh
           scripts/build-pyz.sh
+      # publish writes the SBOM only after the upload; checking it here stops a
+      # release with a license outside the allowlist before anything is published.
+      - name: SBOM (licenses of the bundled dependencies are on the allowlist)
+        run: uv run --locked --no-dev python scripts/sbom.py > /dev/null
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: dist
@@ -66,7 +75,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     container:
-      image: node:24-bookworm@sha256:49f7adaf9f1574bc45c20ea317139b39a59d7e758d0e93745e112fd85cb42623
+      image: node:24-bookworm@sha256:2eff7bfe375e165896a9398f15ec98647a1882909c9fb31fca16dd3e1dfe3624
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -80,13 +89,79 @@ jobs:
       - name: shellcheck (repo scripts; generated start scripts are checked by the tests)
         run: uv run --locked shellcheck mkagentbox scripts/*.sh
 
+  secrets:
+    name: secret scan
+    if: github.event_name != 'schedule'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    container:
+      image: node:24-bookworm@sha256:2eff7bfe375e165896a9398f15ec98647a1882909c9fb31fca16dd3e1dfe3624
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Install gitleaks
+        run: scripts/install-gitleaks.sh
+      - name: gitleaks (every commit up to this one; findings are redacted in the log)
+        run: |
+          git config --global --add safe.directory "$PWD"
+          gitleaks git --no-banner --redact --verbose --log-opts=HEAD .
+
+  # A pull request that changes the package (src/, packaging/) raises VERSION
+  # and adds its CHANGELOG section (scripts/check-version-bump.sh). No secrets.
+  version-bump:
+    name: version bump
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    container:
+      image: node:24-bookworm@sha256:2eff7bfe375e165896a9398f15ec98647a1882909c9fb31fca16dd3e1dfe3624
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: VERSION above the base branch, CHANGELOG section for it
+        env:
+          BASE_REF: ${{ github.base_ref }}
+        run: |
+          git config --global --add safe.directory "$PWD"
+          git fetch --quiet --no-tags origin "+refs/heads/$BASE_REF:refs/remotes/origin/$BASE_REF"
+          scripts/check-version-bump.sh "origin/$BASE_REF"
+
+  audit:
+    name: dependency audit
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    container:
+      image: node:24-bookworm@sha256:2eff7bfe375e165896a9398f15ec98647a1882909c9fb31fca16dd3e1dfe3624
+    # Known vulnerabilities (OSV) in uv.lock. Runtime dependencies are bundled
+    # into the package, so they fail the job; development dependencies (tests,
+    # lint, this audit) never reach users, so they only warn.
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install uv
+        run: scripts/install-uv.sh
+      - name: Development dependencies (warning only)
+        run: |
+          uv export --quiet --locked --only-group dev --only-group audit --no-emit-project --format requirements-txt > /tmp/dev.txt
+          uv run --locked --only-group audit pip-audit --disable-pip --no-deps --vulnerability-service osv --progress-spinner off -r /tmp/dev.txt \
+            || echo "::warning::Known vulnerabilities in development dependencies (see above); they do not reach users."
+      - name: Runtime dependencies (bundled into the package)
+        run: |
+          uv export --quiet --locked --no-dev --no-emit-project --format requirements-txt > /tmp/runtime.txt
+          uv run --locked --only-group audit pip-audit --disable-pip --no-deps --vulnerability-service osv --progress-spinner off -r /tmp/runtime.txt
+
   bash32:
     name: test (bash 3.2)
     if: github.event_name != 'schedule'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     container:
-      image: node:24-bookworm@sha256:49f7adaf9f1574bc45c20ea317139b39a59d7e758d0e93745e112fd85cb42623
+      image: node:24-bookworm@sha256:2eff7bfe375e165896a9398f15ec98647a1882909c9fb31fca16dd3e1dfe3624
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -118,7 +193,7 @@ jobs:
     container:
       # Digest-pinned images; matrix keeps only the version so that the check
       # names stay "install (24.04)" etc. (required by the ruleset of main).
-      image: ${{ matrix.ubuntu == '24.04' && 'ubuntu:24.04@sha256:562111b88caa79c71391c0c4d3c2114a7d5c35915c20561fd893cb1e07929e6b' || 'ubuntu:26.04@sha256:d66b366dac61b575bee2aef07e9c26e8070096fbe84a3d4d3eb0da069b5d76db' }}
+      image: ${{ matrix.ubuntu == '24.04' && 'ubuntu:24.04@sha256:168a88cc61bdd95c8f871e3903d4e0a525e340c2b28a70dadd6d1503ecc7c391' || 'ubuntu:26.04@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd' }}
     steps:
       - name: Tools for the job
         run: |
@@ -148,7 +223,33 @@ jobs:
           # Only python3 is pulled in.
           DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends mkagentbox
           python3 --version
-          grep -q '^Unattended-Upgrade::Origins-Pattern:: "site=marcschuh.github.io,origin=mkagentbox";' /etc/apt/apt.conf.d/51mkagentbox
+          grep -q '^Unattended-Upgrade::Origins-Pattern:: "site=marcschuh.github.io,origin=mkagentbox,label=mkagentbox,component=main";' /etc/apt/apt.conf.d/51mkagentbox
+      - name: apt pinning lets only mkagentbox through from the repository's host
+        # A local repository under the repository's host name (/etc/hosts) with
+        # mkagentbox and another package; the installed preferences file decides.
+        run: |
+          DEBIAN_FRONTEND=noninteractive apt-get install -y -qq apt-utils python3 >/dev/null
+          r="$(mktemp -d)"
+          for p in mkagentbox:999 other-package:1.0; do
+            mkdir -p "$r/b/${p%%:*}/DEBIAN" && chmod 755 "$r/b/${p%%:*}/DEBIAN"
+            printf 'Package: %s\nVersion: %s\nArchitecture: all\nMaintainer: t <t@t>\nDescription: t\n' "${p%%:*}" "${p##*:}" > "$r/b/${p%%:*}/DEBIAN/control"
+            dpkg-deb -b "$r/b/${p%%:*}" "$r/${p%%:*}.deb" >/dev/null
+          done
+          (cd "$r" && apt-ftparchive packages . > Packages && apt-ftparchive release . > Release)
+          cp /etc/hosts /tmp/hosts.orig
+          echo '127.0.0.1 marcschuh.github.io' >> /etc/hosts
+          (cd "$r" && exec python3 -m http.server 8099 --bind 127.0.0.1 >/dev/null 2>&1) &
+          server=$!
+          echo 'deb [trusted=yes] http://marcschuh.github.io:8099/ ./' > /etc/apt/sources.list.d/pin-test.list
+          sleep 2
+          apt-get update -qq
+          apt-cache policy mkagentbox other-package
+          # Not "apt-cache policy | grep -q": grep -q stops reading at the first
+          # match, apt-cache gets SIGPIPE and pipefail fails the step (exit 141).
+          grep -q '^     999 500$' <<< "$(apt-cache policy mkagentbox)"
+          grep -q '^     1.0 1$' <<< "$(apt-cache policy other-package)"
+          rm /etc/apt/sources.list.d/pin-test.list && cp /tmp/hosts.orig /etc/hosts && kill "$server"
+          apt-get update -qq
       - name: Smoke test with the system python
         run: |
           version="$(sed -n 's/^VERSION = "\(.*\)"$/\1/p' src/mkagentbox/__init__.py)"
@@ -172,6 +273,7 @@ jobs:
           if command -v mkagentbox; then exit 1; fi
           apt-get purge -y mkagentbox
           test ! -e /etc/apt/apt.conf.d/51mkagentbox
+          test ! -e /etc/apt/preferences.d/mkagentbox
 
   publish:
     if: startsWith(github.ref, 'refs/tags/v')
@@ -183,7 +285,7 @@ jobs:
     permissions:
       contents: write
     container:
-      image: node:24-bookworm@sha256:49f7adaf9f1574bc45c20ea317139b39a59d7e758d0e93745e112fd85cb42623
+      image: node:24-bookworm@sha256:2eff7bfe375e165896a9398f15ec98647a1882909c9fb31fca16dd3e1dfe3624
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -253,7 +355,7 @@ jobs:
       matrix:
         ubuntu: ["24.04", "26.04"]
     container:
-      image: ${{ matrix.ubuntu == '24.04' && 'ubuntu:24.04@sha256:562111b88caa79c71391c0c4d3c2114a7d5c35915c20561fd893cb1e07929e6b' || 'ubuntu:26.04@sha256:d66b366dac61b575bee2aef07e9c26e8070096fbe84a3d4d3eb0da069b5d76db' }}
+      image: ${{ matrix.ubuntu == '24.04' && 'ubuntu:24.04@sha256:168a88cc61bdd95c8f871e3903d4e0a525e340c2b28a70dadd6d1503ecc7c391' || 'ubuntu:26.04@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd' }}
     steps:
       - name: Tools for the job
         # upgrade: the pinned image falls behind the archive. apt does not upgrade
@@ -284,6 +386,14 @@ jobs:
         run: |
           test "$(mkagentbox --version)" = "${GITHUB_REF_NAME#v}"
           apt-cache policy mkagentbox
+          # The pinning (/etc/apt/preferences.d/mkagentbox) and the fields of
+          # the repository's Release file that 51mkagentbox matches.
+          grep -q ' 500$' <<< "$(apt-cache policy mkagentbox)"   # no pipe into grep -q: SIGPIPE
+          apt-cache policy | grep -A 2 'marcschuh.github.io/mkagentbox'
+          release="$(apt-cache policy | grep -A 1 '^ *500 https://marcschuh.github.io/mkagentbox' | grep 'release ')"
+          for field in 'o=mkagentbox' 'l=mkagentbox' 'c=main'; do
+            grep -q "$field" <<< "$release"
+          done
           apt update 2>&1 | tee /tmp/apt-update.log
           if grep -q "doesn't support architecture" /tmp/apt-update.log; then exit 1; fi
       - name: unattended-upgrades updates mkagentbox (from the previous version)
@@ -310,7 +420,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     container:
-      image: node:24-bookworm@sha256:49f7adaf9f1574bc45c20ea317139b39a59d7e758d0e93745e112fd85cb42623
+      image: node:24-bookworm@sha256:2eff7bfe375e165896a9398f15ec98647a1882909c9fb31fca16dd3e1dfe3624
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

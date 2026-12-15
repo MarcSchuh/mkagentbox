@@ -19,11 +19,6 @@ class Endpoint:
         return self.wire == "copilot"
 
     @property
-    def token_env(self) -> str:
-        """Env var with the bearer token in the container ("" = no token)."""
-        return "" if self.is_copilot else TOKEN_ENV
-
-    @property
     def provider_id(self) -> str:
         """Provider id in opencode.json and Hermes' providers entry."""
         return "github-copilot" if self.is_copilot else self.slug
@@ -33,7 +28,7 @@ class Endpoint:
 # name), for every endpoint. The token itself is asked for (new, token) and
 # stored in <setup folder>/agent.secret (mode 600, never mounted); mkagentbox
 # and the start scripts never read it from the host's environment.
-TOKEN_ENV = "MKAGENTBOX_LLM_TOKEN"
+TOKEN_ENV = "MKAGENTBOX_LLM_TOKEN"  # noqa: S105 - a variable name, not a secret
 
 ENDPOINTS: tuple[Endpoint, ...] = (
     Endpoint("trustedtokens", "TrustedTokens   (OpenAI-compatible)   https://api.trustedtokens.eu/v1",

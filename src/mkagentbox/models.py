@@ -4,14 +4,15 @@ for GitHub Copilot (lists Copilot model ids without a login)."""
 from __future__ import annotations
 
 import json
-import os
 import re
 import urllib.error
 import urllib.request
+from urllib.parse import urlsplit
 
 from mkagentbox.endpoints import Endpoint
+from mkagentbox.ui import Abort
 
-MODELS_DEV_URL = os.environ.get("MODELS_DEV_URL", "https://models.dev/api.json")
+MODELS_DEV_URL = "https://models.dev/api.json"
 # Model ids end up in shell, JSON and YAML; anything else is dropped.
 VALID_ID = re.compile(r"^[A-Za-z0-9._/:+-]+$")
 
@@ -20,11 +21,29 @@ class FetchError(Exception):
     pass
 
 
+def _origin(url: str) -> tuple[str, str, int | None]:
+    parts = urlsplit(url)
+    scheme = parts.scheme.lower()
+    return scheme, (parts.hostname or "").lower(), parts.port or {"https": 443, "http": 80}.get(scheme)
+
+
+class _TokenRedirects(urllib.request.HTTPRedirectHandler):
+    """urllib copies the Authorization header to the redirect target. With a
+    token, only redirects within the same origin (scheme, host, port) are
+    followed, so https never turns into http either."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        if req.has_header("Authorization") and _origin(newurl) != _origin(req.full_url):
+            raise Abort(f"{req.full_url} redirects to {newurl} – not sending the token there. "
+                        "Check the endpoint's address.")
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
 def http_get(url: str, headers: dict[str, str] | None = None, timeout: float = 30) -> object:
     """GET url and parse JSON. Tests replace this function."""
-    req = urllib.request.Request(url, headers={"User-Agent": "mkagentbox", **(headers or {})})
+    req = urllib.request.Request(url, headers={"User-Agent": "mkagentbox", **(headers or {})})  # noqa: S310 - https URLs (endpoint table, models.dev)
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
+        with urllib.request.build_opener(_TokenRedirects()).open(req, timeout=timeout) as resp:
             return json.load(resp)
     except (urllib.error.URLError, OSError, ValueError) as exc:
         raise FetchError(str(exc)) from exc

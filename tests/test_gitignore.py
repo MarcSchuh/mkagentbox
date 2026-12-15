@@ -7,7 +7,7 @@ NAMES = ["agent-space/", ".mkagentbox-opencode-trustedtokens/", "start-opencode-
 
 
 def git(*args, cwd):
-    return subprocess.run(["git", *args], cwd=cwd, capture_output=True, text=True, check=False)
+    return subprocess.run(["git", *args], cwd=cwd, capture_output=True, text=True, check=False)  # noqa: S603, S607 - fixed tool from PATH, no shell
 
 
 def repo(path):

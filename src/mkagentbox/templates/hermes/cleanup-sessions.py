@@ -74,7 +74,7 @@ def main() -> int:
 
     failed = 0
     for sid, _ in rows:
-        r = subprocess.run(["hermes", "sessions", "delete", sid, "--yes"],
+        r = subprocess.run(["hermes", "sessions", "delete", sid, "--yes"],  # noqa: S603, S607 - hermes CLI, no shell
                            stdin=subprocess.DEVNULL, capture_output=True, text=True, check=False)
         if r.returncode != 0:
             failed += 1

@@ -11,6 +11,8 @@
 #   ./@@START@@ --version           other options are passed to opencode
 #   ./@@START@@ --rebuild [...]     rebuild the image without cache first
 #   ./@@START@@ web [--port N]      OpenCode in the browser (server in the background)
+#   ./@@START@@ web --autostart     ... and start it again when the computer boots
+#                                   (kept; web --no-autostart turns it off)
 #   ./@@START@@ stop                stop the browser server
 #   ./@@START@@ --help              this help
 #
@@ -19,6 +21,10 @@
 # login link (password: @@SETUP_DIRNAME@@/web.secret, generated, mode 600). The
 # port is kept in @@SETUP_DIRNAME@@/web.port; --port N picks another one. While it
 # runs, ./@@START@@ opens the TUI on the same server (same sessions).
+# Autostart (kept in @@SETUP_DIRNAME@@/web.autostart): Docker starts the server
+# again after a reboot, with the same image (no update, no minimum-age check)
+# until stop and web; stop stops it for good. Rootless Docker only starts at
+# boot with: loginctl enable-linger $USER
 #
 @@AUTH_HELP@@
 #
@@ -31,13 +37,16 @@
 #
 # Every start checks npm (@opencode/cli) for the newest OpenCode release that
 # is at least 3 days old (a hijacked release is usually pulled by then;
-# OPENCODE_MIN_AGE_DAYS=0 takes the newest at once) and rebuilds the image with
-# --pull, so a new base image (Debian/Node security updates) also arrives.
+# OPENCODE_MIN_AGE_DAYS=0 takes the newest at once) and builds an image for it;
+# npm installs it and its dependencies only as they were that many days ago
+# (npm install --before). The base images (Node/Debian, uv) are pinned by
+# digest and arrive with mkagentbox releases, not on every start.
 # Checking needs curl and python3. If the age cannot be checked (offline, npm
 # not reachable), the local image is used; without one the script stops
 # instead of installing an unchecked release.
 # Pin a version: OPENCODE_VERSION=2.2.5 ./@@START@@ (1.x pins install
-# OpenCode 1 from the old npm package opencode-ai).
+# OpenCode 1 from the old npm package opencode-ai). A pin younger than the
+# minimum age fails to install; add OPENCODE_MIN_AGE_DAYS=0 for it.
 #
 # Mouse capture is off: your terminal selects and copies text as usual (GNOME
 # Terminal: Ctrl+Shift+C); scroll with PageUp/PageDown. OPENCODE_MOUSE=1
@@ -77,7 +86,7 @@ WEB_CONTAINER_PORT=4096
 web_attachable() { [ "$#" -eq 0 ]; }
 web_attach() {
   echo "==> OpenCode server of this setup is running (browser) – opening the TUI on it."
-  exec "$ENGINE" exec "${WEB_EXEC_FLAGS[@]}" ${MOUSE_ENV[@]+"${MOUSE_ENV[@]}"} "$WEB_CONTAINER" \
+  exec docker exec "${WEB_EXEC_FLAGS[@]}" ${MOUSE_ENV[@]+"${MOUSE_ENV[@]}"} "$WEB_CONTAINER" \
     /usr/local/bin/entrypoint.sh opencode --server "http://127.0.0.1:$WEB_CONTAINER_PORT"
 }
 # The browser logs in with a one-time pairing code (POST /api/pair, Basic Auth
@@ -98,12 +107,21 @@ web_login_hint() {
   echo "No login link ($why). User opencode, password in $SETUP_DIRNAME/web.secret."
 }
 
+REBUILD=0
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --rebuild) REBUILD=1; shift ;;
     *) break ;;
   esac
 done
+# A rebuild would bypass a running browser server (and its image).
+if [ "$REBUILD" = "1" ] && web_running; then
+  if [ "${1:-}" = "web" ]; then
+    die "the browser server runs – stop it first: ./$(basename -- "$0") stop"
+  elif web_attachable "$@"; then
+    die "the browser server runs with the current image – stop it first: ./$(basename -- "$0") stop"
+  fi
+fi
 
 web_dispatch "$@"
 if [ "$WEB" = "1" ]; then set --; fi
@@ -128,7 +146,7 @@ if [ "${1:-}" = "confluence-login" ]; then
   set -- bash /opt/mkagentbox/confluence-login.sh "$CONFLUENCE_SITE" "$CONFLUENCE_CALLBACK_PORT"
 fi
 
-command -v "$ENGINE" >/dev/null 2>&1 || die "$ENGINE is not installed."
+command -v docker >/dev/null 2>&1 || die "docker is not installed."
 
 # Image tag = hash of Dockerfile + entrypoint.sh + OpenCode version. The npm
 # registry is asked for the latest release on every start; a new release gets
@@ -171,16 +189,20 @@ elif [ -z "$VERSION" ]; then
   # A release younger than MIN_AGE_DAYS waits; meanwhile the newest older one
   # is used. Only asked (~600 kB) while no image of the newest release exists.
   if [ -n "$VERSION" ] && [ "$MIN_AGE_DAYS" != "0" ] \
-     && ! "$ENGINE" image inspect "mkagentbox-opencode:$BUILD_HASH-$VERSION" >/dev/null 2>&1; then
+     && ! docker image inspect "mkagentbox-opencode:$BUILD_HASH-$VERSION" >/dev/null 2>&1; then
     AGED=""
     if ! command -v python3 >/dev/null 2>&1; then
       UNCHECKED="python3 not found – cannot check the age of OpenCode $VERSION"
     elif ! DOC="$(curl -fsS --compressed --max-time 15 "$REGISTRY" 2>/dev/null)" || [ -z "$DOC" ]; then
       UNCHECKED="Could not check the age of OpenCode $VERSION (npm registry not reachable)"
     else
-      AGED="$(printf '%s' "$DOC" | python3 -c "$AGED_RELEASE_PY" "$MIN_AGE_DAYS" 2>/dev/null || true)"
-      [[ "$AGED" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || AGED=""
-      if [ -z "$AGED" ]; then
+      # Empty output with success: no release is old enough. A failure or other
+      # output: the answer could not be read (or python3 is broken).
+      if ! AGED="$(printf '%s' "$DOC" | python3 -c "$AGED_RELEASE_PY" "$MIN_AGE_DAYS" 2>/dev/null)" \
+         || ! [[ "$AGED" =~ ^([0-9]+\.[0-9]+\.[0-9]+)?$ ]]; then
+        AGED=""
+        UNCHECKED="Could not check the age of OpenCode $VERSION (python3 could not read the npm registry's answer)"
+      elif [ -z "$AGED" ]; then
         UNCHECKED="Found no OpenCode release that is at least $MIN_AGE_DAYS days old"
       elif [ "$AGED" != "$VERSION" ]; then
         echo "==> OpenCode $VERSION is less than $MIN_AGE_DAYS days old – using $AGED (OPENCODE_MIN_AGE_DAYS=0 takes the newest)."
@@ -191,12 +213,10 @@ elif [ -z "$VERSION" ]; then
 fi
 [[ "$VERSION" =~ ^[A-Za-z0-9._-]+$ ]] || VERSION=""
 
-ONLINE=0
 if [ -n "$VERSION" ]; then
-  ONLINE=1
   IMAGE="mkagentbox-opencode:$BUILD_HASH-$VERSION"
 else
-  IMAGE="$("$ENGINE" image ls --format '{{.Repository}}:{{.Tag}}' "mkagentbox-opencode:$BUILD_HASH-*" 2>/dev/null | head -n 1 || true)"
+  IMAGE="$(docker image ls --format '{{.Repository}}:{{.Tag}}' "mkagentbox-opencode:$BUILD_HASH-*" 2>/dev/null | head -n 1 || true)"
   UNCHECKED="${UNCHECKED:-Could not check for OpenCode updates (offline?)}"
   if [ -n "$IMAGE" ]; then
     echo "! $UNCHECKED – using $IMAGE." >&2
@@ -220,36 +240,32 @@ if [ "$WEB" = "1" ] && [ "$OC_MAJOR" = "1" ]; then
   die "the browser mode needs OpenCode 2 (OPENCODE_VERSION=$IMAGE_VERSION is 1.x)."
 fi
 
-BUILD_ARGS=(--build-arg OPENCODE_PACKAGE="$PACKAGE" --build-arg OPENCODE_VERSION="$VERSION")
-OLD_ID="$("$ENGINE" image inspect -f '{{.Id}}' "$IMAGE" 2>/dev/null || true)"
+# The base images are pinned by digest in the Dockerfile (part of BUILD_HASH):
+# no --pull, a new base image comes with a new mkagentbox release.
+BUILD_ARGS=(--build-arg OPENCODE_PACKAGE="$PACKAGE" --build-arg OPENCODE_VERSION="$VERSION"
+            --build-arg OPENCODE_MIN_AGE_DAYS="$MIN_AGE_DAYS")
+build_image() {
+  docker build "$@" "${BUILD_ARGS[@]}" -t "$IMAGE" "$SETUP_DIR" && return 0
+  if [ -n "${OPENCODE_VERSION:-}" ] && [ "$MIN_AGE_DAYS" != "0" ]; then
+    die "could not build $IMAGE. npm installs only releases at least $MIN_AGE_DAYS days old;
+  for a younger pin: OPENCODE_MIN_AGE_DAYS=0 OPENCODE_VERSION=$OPENCODE_VERSION $0"
+  fi
+  die "could not build $IMAGE (see the output above)."
+}
 BUILT=0
 if [ "$REBUILD" = "1" ]; then
-  echo "==> Rebuilding image $IMAGE without cache (pulls the base image) ..."
-  "$ENGINE" build --no-cache --pull "${BUILD_ARGS[@]}" -t "$IMAGE" "$SETUP_DIR"
+  echo "==> Rebuilding image $IMAGE without cache ..."
+  build_image --no-cache
   BUILT=1
-elif [ -z "$OLD_ID" ]; then
+elif ! docker image inspect "$IMAGE" >/dev/null 2>&1; then
   echo "==> Building image $IMAGE (OpenCode $VERSION from $PACKAGE) ..."
-  "$ENGINE" build --pull "${BUILD_ARGS[@]}" -t "$IMAGE" "$SETUP_DIR"
+  build_image
   BUILT=1
-elif [ "$ONLINE" = "1" ]; then
-  # Same OpenCode version: --pull still picks up a new base image (security
-  # updates of Debian and Node); an unchanged one is a cache hit.
-  echo "==> Checking for base image updates ..."
-  if BUILD_LOG="$("$ENGINE" build --pull -q "${BUILD_ARGS[@]}" -t "$IMAGE" "$SETUP_DIR" 2>&1)"; then
-    NEW_ID="$("$ENGINE" image inspect -f '{{.Id}}' "$IMAGE" 2>/dev/null || true)"
-    if [ "$NEW_ID" != "$OLD_ID" ]; then
-      echo "==> Image updated – removing the previous version."
-      "$ENGINE" image rm "$OLD_ID" >/dev/null 2>&1 || true
-    fi
-  else
-    printf '%s\n' "$BUILD_LOG" | tail -n 5 >&2
-    echo "! Could not check for base image updates – using the local image." >&2
-  fi
 fi
 # After a new build: remove this setup's other image versions (in-use ones stay).
 if [ "$BUILT" = "1" ]; then
-  "$ENGINE" image ls --format '{{.Repository}}:{{.Tag}}' "mkagentbox-opencode:$BUILD_HASH-*" 2>/dev/null \
-    | grep -vxF -- "$IMAGE" | while IFS= read -r old; do "$ENGINE" image rm "$old" >/dev/null 2>&1 || true; done || true
+  docker image ls --format '{{.Repository}}:{{.Tag}}' "mkagentbox-opencode:$BUILD_HASH-*" 2>/dev/null \
+    | grep -vxF -- "$IMAGE" | while IFS= read -r old; do docker image rm "$old" >/dev/null 2>&1 || true; done || true
 fi
 
 if [ "$COPILOT_LOGIN" = "1" ]; then
@@ -277,8 +293,8 @@ echo "==> Provider: $PROVIDER_SLUG · Config: $SETUP_DIRNAME/opencode.json · Wo
 # -e NAME without a value: docker takes it from the environment, so the token
 # does not show up in the host's process list.
 ENV_FLAGS=()
-if [ -n "$TOKEN_ENV_VAR" ]; then
-  ENV_FLAGS+=(-e "$TOKEN_ENV_VAR")
+if [ "$PROVIDER_SLUG" != "copilot" ]; then
+  ENV_FLAGS+=(-e MKAGENTBOX_LLM_TOKEN)
 else
   echo "    GitHub Copilot not logged in yet? Run: ./$(basename -- "$0") copilot-login (or /connect in the TUI)" >&2
 fi
@@ -301,7 +317,7 @@ ENV_FLAGS+=(${MOUSE_ENV[@]+"${MOUSE_ENV[@]}"})
 TTY_FLAGS=(-i)
 if [ -t 0 ]; then TTY_FLAGS+=(-t); fi
 
-exec "$ENGINE" run --rm "${TTY_FLAGS[@]}" --init \
+exec docker run --rm "${TTY_FLAGS[@]}" --init \
   ${ENV_FLAGS[@]+"${ENV_FLAGS[@]}"} \
   "${MOUNTS[@]}" \
   "$IMAGE" "$@"

@@ -5,6 +5,7 @@ config.yaml in <setup>/data (bind mount, /opt/data)."""
 from __future__ import annotations
 
 import io
+import re
 from pathlib import Path
 
 from ruamel.yaml import YAML
@@ -15,12 +16,22 @@ from ruamel.yaml.scalarstring import LiteralScalarString
 
 from mkagentbox import confluence
 from mkagentbox.agents.base import Agent
-from mkagentbox.endpoints import Endpoint
+from mkagentbox.endpoints import TOKEN_ENV, Endpoint
 from mkagentbox.files import check_inside, read_text, template, write_text
 from mkagentbox.state import Setup
 from mkagentbox.ui import Abort, bold, dim, ok
 
-DEFAULT_IMAGE = "nousresearch/hermes-agent:latest"
+
+def _pinned_base_image() -> str:
+    """The base image is pinned in one place, the template's ARG default
+    (Renovate updates it there)."""
+    m = re.search(r"^ARG BASE_IMAGE=(\S+@sha256:[0-9a-f]{64})$", template("hermes/Dockerfile"), re.MULTILINE)
+    if not m:
+        raise RuntimeError("templates/hermes/Dockerfile: no ARG BASE_IMAGE pinned by digest")
+    return m.group(1)
+
+
+DEFAULT_IMAGE = _pinned_base_image()
 
 # What Hermes is told about its environment (agent.system_prompt; ignored by
 # Hermes when display.personality names a personality).
@@ -95,7 +106,7 @@ class Hermes(Agent):
     # --- models -----------------------------------------------------------------
     def current_default(self, s: Setup) -> str | None:
         model = self._load(s).get("model")
-        return str(model.get("default") or "") or None if isinstance(model, dict) else None
+        return self.checked_model(s, str(model.get("default") or "")) if isinstance(model, dict) else None
 
     # --- config.yaml --------------------------------------------------------------
     def build_config(self, s: Setup, cfg: CommentedMap) -> CommentedMap:
@@ -126,7 +137,7 @@ class Hermes(Agent):
                 del entry[stale]
             entry["name"] = DQ(e.name)
             entry["api"] = e.base_url
-            entry["api_key"] = DQ(f"${{{e.token_env}}}")    # from the container env (start script)
+            entry["api_key"] = DQ(f"${{{TOKEN_ENV}}}")    # from the container env (start script)
             entry["transport"] = "chat_completions"
             entry["discover_models"] = not s.models
             if s.models:
@@ -142,7 +153,7 @@ class Hermes(Agent):
             server["url"] = DQ(confluence.MCP_URL)
             server["auth"] = "oauth"
             server["timeout"] = 120
-            # Read-only: only these tools are registered (fnmatch patterns).
+            # Only the read and search tools are registered (fnmatch patterns).
             server["tools"] = CommentedMap(include=_flow(list(confluence.READ_TOOLS)))
             _map(cfg, "mcp_servers")[confluence.SERVER_NAME] = server
         elif isinstance(servers, dict):
@@ -151,9 +162,13 @@ class Hermes(Agent):
                 del cfg["mcp_servers"]
         return cfg
 
+    def private_dirs(self, s: Setup) -> list[Path]:
+        # data/: history, logins (COPILOT_GITHUB_TOKEN in .env).
+        return [*super().private_dirs(s), self.data_dir(s)]
+
     def write_config(self, s: Setup) -> None:
         path = self._config_path(s)
-        self.data_dir(s).mkdir(parents=True, exist_ok=True)
+        self.make_private_dirs(s)
         existed = path.exists()
         out = io.StringIO()
         _yaml().dump(self.build_config(s, self._load(s)), out)

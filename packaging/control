@@ -3,7 +3,7 @@ Version: @VERSION@
 Architecture: all
 Maintainer: Marc Schuh <65488059+MarcSchuh@users.noreply.github.com>
 Depends: python3 (>= 3.11)
-Recommends: docker.io | docker-ce | docker-ce-cli | podman-docker, git, unattended-upgrades
+Recommends: docker.io | docker-ce | docker-ce-cli | podman-docker, git, curl, unattended-upgrades
 Section: devel
 Priority: optional
 Installed-Size: @SIZE@

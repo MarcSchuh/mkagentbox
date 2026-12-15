@@ -82,6 +82,8 @@ echo "✓ Repository added: $base $dist $component"
 if [ -n "$install" ]; then
   echo "==> Installing mkagentbox"
   apt-get update -qq
-  DEBIAN_FRONTEND=noninteractive apt-get install -y mkagentbox
+  # unattended-upgrades named, not only recommended: apt silently skips a
+  # recommended package that needs an upgrade of an installed one (as README.md).
+  DEBIAN_FRONTEND=noninteractive apt-get install -y mkagentbox unattended-upgrades
   echo "✓ $(mkagentbox --version 2>/dev/null | sed 's/^/mkagentbox /') installed. Start with: mkagentbox --help"
 fi
