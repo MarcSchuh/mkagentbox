@@ -1,0 +1,21 @@
+#!/usr/bin/env bash
+# Runs mkagentbox from this checkout via uv (uv installs Python and the
+# dependencies on first use) – for development; users install the .deb.
+# Usage: ./mkagentbox new <agent> <target> | update <path>... | refresh <path>... | --help
+set -euo pipefail
+
+# Resolve symlinks without readlink -f (not on older macOS).
+src="${BASH_SOURCE[0]}"
+while [ -L "$src" ]; do
+  dir="$(cd -P -- "$(dirname -- "$src")" && pwd)"
+  src="$(readlink "$src")"
+  case "$src" in /*) ;; *) src="$dir/$src" ;; esac
+done
+here="$(cd -P -- "$(dirname -- "$src")" && pwd)"
+
+command -v uv >/dev/null 2>&1 || {
+  echo "The checkout wrapper needs uv: https://docs.astral.sh/uv/getting-started/installation/" >&2
+  echo "  curl -LsSf https://astral.sh/uv/install.sh | sh   (or: brew install uv)" >&2
+  exit 1
+}
+exec uv run --quiet --frozen --no-dev --project "$here" mkagentbox "$@"

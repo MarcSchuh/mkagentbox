@@ -1,0 +1,94 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "extends": [
+    "config:recommended",
+    "helpers:pinGitHubActionDigests"
+  ],
+  "description": "Renovate GitHub App. Pull requests go through the required checks; a maintainer merges.",
+  "timezone": "Europe/Berlin",
+  "schedule": [
+    "* 0-5 * * 1"
+  ],
+  "ignorePaths": [
+    "src/mkagentbox/templates/**",
+    "tests/**",
+    "**/node_modules/**"
+  ],
+  "labels": [
+    "dependencies"
+  ],
+  "lockFileMaintenance": {
+    "enabled": true
+  },
+  "customManagers": [
+    {
+      "customType": "regex",
+      "description": "Digest-pinned ubuntu images inside expressions in ci.yml (the matrix keeps the job names stable)",
+      "managerFilePatterns": [
+        "/^\\.github/workflows/[^/]+\\.ya?ml$/"
+      ],
+      "matchStrings": [
+        "'(?<depName>ubuntu):(?<currentValue>[0-9.]+)@(?<currentDigest>sha256:[a-f0-9]{64})'"
+      ],
+      "datasourceTemplate": "docker"
+    },
+    {
+      "customType": "regex",
+      "description": "uv for CI (scripts/install-uv.sh): version and the sha256 of the release asset are bumped together",
+      "managerFilePatterns": [
+        "/^scripts/install-uv\\.sh$/"
+      ],
+      "matchStrings": [
+        "# renovate: datasource=(?<datasource>\\S+) depName=(?<depName>\\S+)\\nUV_VERSION=\"(?<currentValue>[^\"]+)\"\\nUV_SHA256_X86_64=\"(?<currentDigest>[a-f0-9]{64})\""
+      ]
+    }
+  ],
+  "packageRules": [
+    {
+      "description": "ubuntu images are the supported releases: digest updates only, no jump to the next release",
+      "matchDatasources": [
+        "docker"
+      ],
+      "matchPackageNames": [
+        "ubuntu"
+      ],
+      "matchCurrentValue": "/^24\\.04$/",
+      "allowedVersions": "/^24\\.04$/"
+    },
+    {
+      "matchDatasources": [
+        "docker"
+      ],
+      "matchPackageNames": [
+        "ubuntu"
+      ],
+      "matchCurrentValue": "/^26\\.04$/",
+      "allowedVersions": "/^26\\.04$/"
+    },
+    {
+      "description": "CI node image: stay on the bookworm variant",
+      "matchDatasources": [
+        "docker"
+      ],
+      "matchPackageNames": [
+        "node"
+      ],
+      "versioning": "regex:^(?<major>\\d+)-(?<compatibility>bookworm)$"
+    },
+    {
+      "description": "CI tooling: digests and minor/patch bumps in one pull request; majors get their own",
+      "matchManagers": [
+        "github-actions",
+        "custom.regex"
+      ],
+      "groupName": "CI tooling",
+      "matchUpdateTypes": [
+        "minor",
+        "patch",
+        "digest",
+        "pin",
+        "pinDigest"
+      ]
+    }
+  ]
+}

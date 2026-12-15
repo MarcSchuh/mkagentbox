@@ -1,0 +1,15 @@
+Package: mkagentbox
+Version: @VERSION@
+Architecture: all
+Maintainer: Marc Schuh <65488059+MarcSchuh@users.noreply.github.com>
+Depends: python3 (>= 3.11)
+Recommends: docker.io | docker-ce | docker-ce-cli | podman-docker, git, unattended-upgrades
+Section: devel
+Priority: optional
+Installed-Size: @SIZE@
+Homepage: https://github.com/MarcSchuh/mkagentbox
+Description: per-project Docker sandboxes for autonomous coding agents
+ mkagentbox generates, per project and LLM endpoint, a Docker setup in which
+ a coding agent (OpenCode or Hermes Agent) runs without permission
+ prompts. The container only sees one folder of the project (agent-space/);
+ a start script next to it builds and starts the box.

@@ -1,0 +1,57 @@
+[project]
+name = "mkagentbox"
+dynamic = ["version"]
+description = "Generates per-project Docker setups in which coding agents (OpenCode, Hermes) work autonomously, limited to one folder."
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+requires-python = ">=3.11"
+dependencies = ["ruamel.yaml>=0.18"]
+
+[project.scripts]
+mkagentbox = "mkagentbox.cli:main"
+
+[dependency-groups]
+dev = ["pytest>=8", "mutmut>=3.3", "ruff>=0.17", "shellcheck-py>=0.11", "mypy>=1.18"]
+
+[build-system]
+requires = ["hatchling>=1.27"]
+build-backend = "hatchling.build"
+
+[tool.hatch.version]
+path = "src/mkagentbox/__init__.py"
+pattern = 'VERSION = "(?P<version>[^"]+)"'
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/mkagentbox"]
+
+# Lists of lines read better as "\n".join([...]) than as one long f-string.
+[tool.ruff.lint]
+# B bugbear, UP pyupgrade, SIM simplify, I import order (on top of the defaults).
+extend-select = ["B", "UP", "SIM", "I"]
+extend-ignore = ["FLY002"]
+
+[tool.mypy]
+files = ["src"]
+python_version = "3.11"
+check_untyped_defs = true
+warn_unused_ignores = true
+warn_redundant_casts = true
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+# Mutation tests (uv run mutmut run; CI: weekly + manual). Core logic only:
+# naming, state, files, .gitignore handling. Templates are
+# covered by tests/test_start_scripts.py.
+[tool.mutmut]
+source_paths = ["src/"]
+only_mutate = [
+    "src/mkagentbox/agents/base.py",
+    "src/mkagentbox/cli.py",
+    "src/mkagentbox/files.py",
+    "src/mkagentbox/gitignore.py",
+    "src/mkagentbox/state.py",
+]
+also_copy = ["tests/", "README.md", "USAGE.md", "SECURITY.md"]
+pytest_add_cli_args_test_selection = ["tests/", "--ignore=tests/test_standalone.py"]

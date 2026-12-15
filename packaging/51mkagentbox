@@ -1,0 +1,5 @@
+// Installed by the mkagentbox package: lets unattended-upgrades (Ubuntu's
+// automatic updates) install mkagentbox updates from its apt repository
+// (https://marcschuh.github.io/mkagentbox, Origin "mkagentbox").
+// Delete this file to update mkagentbox by hand only; upgrades keep it deleted.
+Unattended-Upgrade::Origins-Pattern:: "site=marcschuh.github.io,origin=mkagentbox";
