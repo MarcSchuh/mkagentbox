@@ -386,11 +386,17 @@ jobs:
         run: |
           test "$(mkagentbox --version)" = "${GITHUB_REF_NAME#v}"
           apt-cache policy mkagentbox
-          # The pinning (/etc/apt/preferences.d/mkagentbox) and the fields of
-          # the repository's Release file that 51mkagentbox matches.
+          # The pinning (/etc/apt/preferences.d/mkagentbox): the Package: *
+          # record pins the repository's origin to priority 1 (visible on the
+          # source lines in `apt-cache policy`), while the Package: mkagentbox
+          # record keeps mkagentbox itself at 500 (the version lines above).
+          # The fields of the repository's Release file are what 51mkagentbox
+          # matches.
           grep -q ' 500$' <<< "$(apt-cache policy mkagentbox)"   # no pipe into grep -q: SIGPIPE
           apt-cache policy | grep -A 2 'marcschuh.github.io/mkagentbox'
-          release="$(apt-cache policy | grep -A 1 '^ *500 https://marcschuh.github.io/mkagentbox' | grep 'release ')"
+          # Match the source line whatever its priority shows: with the origin
+          # pin it is 1, not 500 (fixed-500 grep broke verify on v6.5.0).
+          release="$(apt-cache policy | grep -A 1 '^ *[0-9]\+ https://marcschuh\.github\.io/mkagentbox' | grep 'release ')"
           for field in 'o=mkagentbox' 'l=mkagentbox' 'c=main'; do
             grep -q "$field" <<< "$release"
           done
