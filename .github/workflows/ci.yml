@@ -3,9 +3,9 @@
 # repository on GitHub Pages (noble + resolute), then a check that apt
 # installs it and that unattended-upgrades updates the previous version.
 # Required checks for pull requests (ruleset of main): test, lint,
-# test (bash 3.2), install (24.04), install (26.04). Not required (yet):
-# secret scan, dependency audit, version bump (pull requests only: a change
-# to src/ or packaging/ raises VERSION, see CONTRIBUTING.md).
+# test (bash 3.2), install (24.04), install (26.04), secret scan,
+# dependency audit. Not required (yet): version bump (pull requests only:
+# a change to src/ or packaging/ raises VERSION, see CONTRIBUTING.md).
 # Mutation tests: weekly and on demand (Actions -> ci -> Run workflow); the
 # dependency audit runs weekly too (new advisories need no new commit).
 # Secret APT_SIGNING_KEY (environment "release", tags v* only): the private
