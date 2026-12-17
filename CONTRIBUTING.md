@@ -2,7 +2,7 @@
 
 - Fork the repo, push a branch to your fork and open a pull request against `main`. The pipeline of a first-time contributor's pull request starts once a maintainer approves it.
 - `main` is protected (repository ruleset): changes come in through pull requests, no force-push, no deletion. Only the maintainers merge: [@MarcSchuh](https://github.com/MarcSchuh) (owner; the only one who may push directly) and [@MarcSchuhTNG](https://github.com/MarcSchuhTNG).
-- A pull request can be merged once these checks are green: `test`, `lint`, `test (bash 3.2)`, `install (24.04)`, `install (26.04)`. Run `uv run pytest`, `uv run ruff check` and `uv run mypy` locally first.
+- A pull request can be merged once these checks are green: `test`, `lint`, `test (bash 3.2)`, `install (24.04)`, `install (26.04)`, `secret scan`, `dependency audit`. Run `uv run pytest`, `uv run ruff check` and `uv run mypy` locally first.
 - Add a line under `## Unreleased` in `CHANGELOG.md` for user-visible changes.
 - Tags `v*` are protected too: once pushed, they cannot be moved or deleted. A tag publishes a package, so only the maintainers release (see `AGENTS.md` for agents). A merge alone publishes nothing.
 - Architecture decisions (deliberate; do not revert them in a pull request): `AGENTS.md`.
