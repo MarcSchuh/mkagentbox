@@ -1,6 +1,6 @@
 # Tests, lint and package build on every push and pull request; tags v*
 # also publish: a GitHub release with the files, then the signed apt
-# repository on GitHub Pages (noble + resolute), then a check that apt
+# repository on GitHub Pages (noble, resolute, bookworm, trixie), then a check that apt
 # installs it and that unattended-upgrades updates the previous version.
 # Required checks for pull requests (ruleset of main): test, lint,
 # test (bash 3.2), install (24.04), install (26.04), secret scan,
@@ -189,11 +189,12 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        ubuntu: ["24.04", "26.04"]
+        ubuntu: ["24.04", "26.04", "12", "13"]
     container:
       # Digest-pinned images; matrix keeps only the version so that the check
       # names stay "install (24.04)" etc. (required by the ruleset of main).
-      image: ${{ matrix.ubuntu == '24.04' && 'ubuntu:24.04@sha256:168a88cc61bdd95c8f871e3903d4e0a525e340c2b28a70dadd6d1503ecc7c391' || 'ubuntu:26.04@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd' }}
+      # 12/13 are Debian 12 (bookworm) and Debian 13 (trixie).
+      image: ${{ matrix.ubuntu == '24.04' && 'ubuntu:24.04@sha256:168a88cc61bdd95c8f871e3903d4e0a525e340c2b28a70dadd6d1503ecc7c391' || matrix.ubuntu == '26.04' && 'ubuntu:26.04@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd' || matrix.ubuntu == '12' && 'debian:12@sha256:b67460dbc208490b4a9bc304fbf64bdbba683ac535343686e2fe5639eeffd9e6' || 'debian:13@sha256:db311a288aef4e4e0a3c2c1de9a948150774c7a16ac449fc117c899faff8902c' }}
     steps:
       - name: Tools for the job
         run: |
@@ -325,6 +326,9 @@ jobs:
           apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq apt-utils gnupg >/dev/null
           scripts/apt-repo.sh site
           grep -q "^Version: ${GITHUB_REF_NAME#v}$" site/dists/noble/main/binary-all/Packages
+          grep -q "^Version: ${GITHUB_REF_NAME#v}$" site/dists/resolute/main/binary-all/Packages
+          grep -q "^Version: ${GITHUB_REF_NAME#v}$" site/dists/bookworm/main/binary-all/Packages
+          grep -q "^Version: ${GITHUB_REF_NAME#v}$" site/dists/trixie/main/binary-all/Packages
       - uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
         with:
           path: site/
@@ -353,9 +357,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        ubuntu: ["24.04", "26.04"]
+        ubuntu: ["24.04", "26.04", "12", "13"]
     container:
-      image: ${{ matrix.ubuntu == '24.04' && 'ubuntu:24.04@sha256:168a88cc61bdd95c8f871e3903d4e0a525e340c2b28a70dadd6d1503ecc7c391' || 'ubuntu:26.04@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd' }}
+      # 12/13 are Debian 12 (bookworm) and Debian 13 (trixie).
+      image: ${{ matrix.ubuntu == '24.04' && 'ubuntu:24.04@sha256:168a88cc61bdd95c8f871e3903d4e0a525e340c2b28a70dadd6d1503ecc7c391' || matrix.ubuntu == '26.04' && 'ubuntu:26.04@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd' || matrix.ubuntu == '12' && 'debian:12@sha256:b67460dbc208490b4a9bc304fbf64bdbba683ac535343686e2fe5639eeffd9e6' || 'debian:13@sha256:db311a288aef4e4e0a3c2c1de9a948150774c7a16ac449fc117c899faff8902c' }}
     steps:
       - name: Tools for the job
         # upgrade: the pinned image falls behind the archive. apt does not upgrade

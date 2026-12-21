@@ -6,6 +6,10 @@ turns "Unreleased" into the release's section.
 
 ## Unreleased
 
+## 6.6.0 – 2026-12-21
+
+- Debian 12 (bookworm) and Debian 13 (trixie) are supported like Ubuntu 24.04/26.04: the signed apt repository carries `bookworm` and `trixie` suites, the README install block and `scripts/setup-apt.sh` work there (unsupported codenames still take `--dist` and get the nearest suite suggested), and `unattended-upgrades` plus apt pinning work unchanged. The new suites are published with the next release tag.
+
 ## 6.5.0 – 2026-12-15
 
 Brings this repository level with the upstream's 6.5.0. The same features, without the company-internal endpoints. Everything since 6.3.1:

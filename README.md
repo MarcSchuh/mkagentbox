@@ -15,7 +15,7 @@ The agent can still reach the network and see its own tokens: read [SECURITY.md]
 
 ## Requirements
 
-- Ubuntu 24.04 or 26.04 (other systems: see [USAGE.md](USAGE.md#installation-details))
+- Ubuntu 24.04 or 26.04, Debian 12 (bookworm) or 13 (trixie) (other systems: see [USAGE.md](USAGE.md#installation-details))
 - Docker
 - A token for an LLM endpoint (TrustedTokens, OpenRouter), or a GitHub Copilot seat
 
@@ -35,7 +35,7 @@ sudo apt-get update && sudo apt-get install -y mkagentbox unattended-upgrades &&
 ```
 <!-- install-end -->
 
-Updates install themselves (Ubuntu's automatic updates). Uninstall: `sudo apt remove mkagentbox`; for the apt setup it leaves behind, see [USAGE.md](USAGE.md#installation-details).
+Updates install themselves (automatic updates on Ubuntu and Debian via `unattended-upgrades`). Uninstall: `sudo apt remove mkagentbox`; for the apt setup it leaves behind, see [USAGE.md](USAGE.md#installation-details).
 
 ## More
 

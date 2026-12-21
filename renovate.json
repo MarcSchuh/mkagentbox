@@ -27,12 +27,12 @@
   "customManagers": [
     {
       "customType": "regex",
-      "description": "Digest-pinned ubuntu images inside expressions in ci.yml (the matrix keeps the job names stable)",
+      "description": "Digest-pinned ubuntu/debian images inside expressions in ci.yml (the matrix keeps the job names stable)",
       "managerFilePatterns": [
         "/^\\.github/workflows/[^/]+\\.ya?ml$/"
       ],
       "matchStrings": [
-        "'(?<depName>ubuntu):(?<currentValue>[0-9.]+)@(?<currentDigest>sha256:[a-f0-9]{64})'"
+        "'(?<depName>ubuntu|debian):(?<currentValue>[0-9.]+)@(?<currentDigest>sha256:[a-f0-9]{64})'"
       ],
       "datasourceTemplate": "docker"
     },
@@ -49,7 +49,7 @@
   ],
   "packageRules": [
     {
-      "description": "ubuntu images are the supported releases: digest updates only, no jump to the next release",
+      "description": "ubuntu/debian images are the supported releases: digest updates only, no jump to the next release",
       "matchDatasources": [
         "docker"
       ],
@@ -68,6 +68,26 @@
       ],
       "matchCurrentValue": "/^26\\.04$/",
       "allowedVersions": "/^26\\.04$/"
+    },
+    {
+      "matchDatasources": [
+        "docker"
+      ],
+      "matchPackageNames": [
+        "debian"
+      ],
+      "matchCurrentValue": "/^12$/",
+      "allowedVersions": "/^12$/"
+    },
+    {
+      "matchDatasources": [
+        "docker"
+      ],
+      "matchPackageNames": [
+        "debian"
+      ],
+      "matchCurrentValue": "/^13$/",
+      "allowedVersions": "/^13$/"
     },
     {
       "description": "CI node image: stay on the bookworm variant",

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Adds the mkagentbox apt repository (GitHub Pages, signed) to Ubuntu
-# 24.04 (noble) or 26.04 (resolute) and installs mkagentbox. Run as root
-# (or it re-runs itself with sudo):
+# 24.04 (noble), 26.04 (resolute), Debian 12 (bookworm) or 13 (trixie)
+# and installs mkagentbox. Run as root (or it re-runs itself with sudo):
 #
 #   sudo scripts/setup-apt.sh
 #
@@ -18,7 +18,7 @@ set -euo pipefail
 base="${MKAGENTBOX_APT_URL:-https://marcschuh.github.io/mkagentbox}"
 base="${base%/}"
 component=main
-supported="noble resolute"
+supported="noble resolute bookworm trixie"
 
 args=("$@")
 install=1 dist=""
@@ -42,9 +42,43 @@ if [ -z "$dist" ]; then
 fi
 case " $supported " in
   *" $dist "*) ;;
-  *) echo "Error: '$dist' is not supported (packages exist for: $supported)." >&2
-     echo "  Pick the closest one with --dist, e.g. --dist noble." >&2
-     exit 1 ;;
+  *)
+    # Suggest the nearest supported suite from /etc/os-release (unknown
+    # codenames such as Debian testing/sid or Ubuntu interim releases still
+    # work with --dist).
+    nearest=""
+    case "$dist" in
+      # Neighbouring Debian releases and the rolling branches.
+      jessie|stretch|buster|bullseye) nearest=bookworm ;;
+      forky|sid|unstable|testing|experimental|rc-buggy) nearest=trixie ;;
+      # Ubuntu interim releases between the LTS releases.
+      jammy|kinetic|lunar|mantic|oracular|plucky) nearest=noble ;;
+      questing) nearest=resolute ;;
+    esac
+    if [ -z "$nearest" ] && [ -r /etc/os-release ]; then
+      # shellcheck source=/dev/null
+      . /etc/os-release
+      os_id="${ID:-}" os_ver="${VERSION_ID:-}"
+      case "$os_id" in
+        ubuntu)
+          if [[ "$os_ver" =~ ^([0-9]+)\.([0-9]+)$ ]]; then
+            ver_num=$((10#${BASH_REMATCH[1]} * 100 + 10#${BASH_REMATCH[2]}))
+            if [ "$ver_num" -le 2504 ]; then nearest=noble; else nearest=resolute; fi
+          else
+            nearest=noble
+          fi ;;
+        debian)
+          major="${os_ver%%.*}"
+          if [[ "$major" =~ ^[0-9]+$ ]] && [ "$major" -le 12 ]; then nearest=bookworm; else nearest=trixie; fi ;;
+      esac
+    fi
+    echo "Error: '$dist' is not supported (packages exist for: $supported)." >&2
+    if [ -n "$nearest" ]; then
+      echo "  Nearest supported suite: $nearest. Pick it with --dist $nearest." >&2
+    else
+      echo "  Pick the closest one with --dist, e.g. --dist noble." >&2
+    fi
+    exit 1 ;;
 esac
 
 if ! command -v curl >/dev/null 2>&1; then
