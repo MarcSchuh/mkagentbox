@@ -1,5 +1,311 @@
 # Using mkagentbox
 
+## Getting started
+
+This chapter walks a developer who is new to Docker, LLM endpoints and coding
+agents from a clean supported system to a first answered prompt. Follow the
+steps in order; each ends with where to look if it fails.
+
+**Glossary:**
+- **sandbox** – the Docker container the agent runs in; it is removed when the agent exits.
+- **`agent-space/`** – the project folder the container sees as `/workspace`; it is the only host folder mounted into it.
+- **setup** – the generated files for one project, agent and endpoint: a start script and a hidden `.mkagentbox-…/` folder.
+- **start script** – `start-<agent>-<slug>.sh` in the project folder; it builds and starts the sandbox.
+- **endpoint / slug** – the LLM provider (`TrustedTokens`, `OpenRouter`, `GitHub Copilot`) and its short name in file names (`trustedtokens`, `openrouter`, `copilot`).
+
+### 1. Prerequisites
+
+- **System:** Ubuntu 24.04/26.04 or Debian 12/13. Step 2 installs mkagentbox with [the README install block](README.md#install); other systems can use the `.pyz` described in [Installation details](#installation-details).
+- **Docker:** installed and running. Check it with:
+
+  ```
+  docker ps
+  ```
+
+  It prints a table of the running containers (only the header when none are
+  running). If the command is missing, install Docker Engine
+  (<https://docs.docker.com/engine/install/>) or your distribution's `docker.io`
+  package. If it cannot connect to the daemon, start it with
+  `sudo systemctl enable --now docker`; if access is denied, add your user to
+  the `docker` group (`sudo usermod -aG docker "$USER"`) and log in again.
+- **Credential:** pick one of the three endpoints:
+
+  | Pick this | If … | Where the credential comes from |
+  |---|---|---|
+  | **GitHub Copilot** | you have a Copilot Business or Enterprise seat | No token: log in once later with `./start-…sh copilot-login` (device flow). |
+  | **OpenRouter** | you do not have a Copilot seat; this is the default for a new user | Create an account at [openrouter.ai](https://openrouter.ai), add prepaid credit, then create a key on the [API keys page](https://openrouter.ai/keys). The key (`sk-or-v1-…`) is shown **once** at creation: copy it right away; if lost, create a new one. The key alone is not enough without credit. Docs: [Authentication](https://openrouter.ai/docs/api_reference/authentication). |
+  | **TrustedTokens** | you have a token for api.trustedtokens.eu | Use the TrustedTokens token. |
+
+  This walkthrough uses GitHub Copilot because it needs no token; if you choose
+  OpenRouter or TrustedTokens, keep the token ready for step 3.
+
+**If this fails:** fix Docker first (`docker ps` must work without an error); for an unsupported release see [Installation details](#installation-details).
+
+### 2. Install
+
+Run the install block from [README.md](README.md#install). It adds the signed
+apt repository and installs mkagentbox on Ubuntu 24.04/26.04 and Debian 12/13:
+
+```bash
+( R=https://marcschuh.github.io/mkagentbox
+sudo apt-get update -qq && sudo apt-get install -y -qq curl ca-certificates
+sudo install -d -m 755 /etc/apt/keyrings
+sudo curl -fsS -o /etc/apt/keyrings/mkagentbox.asc "$R/mkagentbox.asc"
+printf 'Types: deb\nURIs: %s\nSuites: %s\nComponents: main\nArchitectures: all\nSigned-By: /etc/apt/keyrings/mkagentbox.asc\n' \
+  "$R" "$(. /etc/os-release && echo "$VERSION_CODENAME")" | sudo tee /etc/apt/sources.list.d/mkagentbox.sources >/dev/null
+sudo apt-get update && sudo apt-get install -y mkagentbox unattended-upgrades && mkagentbox --version )
+```
+
+The end of the output and the last line (the installed version):
+
+```
+Setting up mkagentbox (6.6.0) ...
+...
+6.6.0
+```
+
+The same block installs the same version on Debian 12 (bookworm).
+
+The built-in help is the reference for every command: `mkagentbox --help`
+lists all commands and `mkagentbox <command> --help` shows the options of one.
+
+```
+mkagentbox --help
+```
+
+```
+usage: mkagentbox [-h] [--version] command ...
+
+Generates a Docker sandbox per project and LLM endpoint in which a coding agent
+works autonomously, without asking for approval. The container only sees
+<target>/agent-space (mounted as /workspace); network, credentials and root
+inside the container are NOT restricted.
+
+commands:
+  new <agent> <target>    interactive: endpoint, token, default model, optional Atlassian
+  token <path>...         enter a new token for the endpoint (input hidden, checked
+                          against the endpoint, stored in the setup folder)
+  atlassian <path>...     connect, change or remove Atlassian (Confluence + Jira)
+  update <path>...        regenerate setups with this version (non-interactive)
+  refresh <path>...       reload the endpoint's model list and choose the default
+                          model (Enter keeps the current one)
+  web                     list the running browser servers (./start-… web), their
+                          addresses, autostart and old images
+  autoupdate <script>     run by the start scripts on every start: update to this
+                          version if newer, reload the model list once a day
+...
+```
+
+`mkagentbox new --help` shows the arguments of one command:
+
+```
+usage: mkagentbox new [-h] {hermes,opencode} target
+
+positional arguments:
+  {hermes,opencode}
+  target             project folder (created if missing)
+
+options:
+  -h, --help         show this help message and exit
+```
+
+**If this fails:** an `apt-get update` error about a missing suite means your release is not supported; see [Installation details](#installation-details) for the `.pyz` fallback and checks.
+
+### 3. Create the sandbox
+
+The walkthrough uses OpenCode and GitHub Copilot. The command is the same for
+the other endpoints; only the token, model choice and file names differ.
+
+```
+mkagentbox new opencode ~/projects/demo
+```
+
+What it asks and prints (trimmed; the model list depends on your endpoint and
+plan). The paths below are from a run as `root`; with a normal user they show
+your own home folder:
+
+```
+==> Target folder: /root/projects/demo
+==> Agent workspace: /root/projects/demo/agent-space (only project mount)
+
+Which endpoint do you want to use?
+  1) TrustedTokens   (OpenAI-compatible)   https://api.trustedtokens.eu/v1
+  2) OpenRouter      (OpenAI-compatible)   https://openrouter.ai/api/v1
+  3) GitHub Copilot  (device login, SSO/MFA ok, no token)
+Selection (number): 3
+✓ Endpoint: GitHub Copilot (built-in, device login)
+✓ Setup folder: .mkagentbox-opencode-copilot/   Start script: start-opencode-copilot.sh
+==> Loading the GitHub Copilot model catalog from https://models.dev/api.json ...
+✓ 30 Copilot models in the catalog (availability depends on your Copilot plan/org policy)
+
+Which should be the default model for this OpenCode instance?
+  1) claude-fable-5.1
+...
+  9) claude-sonnet-5.5
+...
+ 30) mai-code-2-flash
+Default model (number): 9
+✓ Default model: claude-sonnet-5.5
+
+Connect Atlassian Cloud – Confluence + Jira, via Atlassian’s MCP server?
+...
+Site, e.g. yourcompany.atlassian.net (empty = no):
+==> Atlassian (Confluence + Jira): not connected.
+✓ written: .mkagentbox-opencode-copilot/opencode.json
+✓ written: .mkagentbox-opencode-copilot/{Dockerfile, entrypoint.sh, .dockerignore, confluence-login.sh, .gitignore}
+✓ written: start-opencode-copilot.sh
+✓ written: .mkagentbox-opencode-copilot/setup.json
+...
+Done! The OpenCode box for this project is set up.
+
+  Endpoint:       GitHub Copilot (built-in, device login)
+  Default model:  github-copilot/claude-sonnet-5.5
+  Workspace:      /root/projects/demo/agent-space   (the only project mount -> /workspace)
+  Setup:          .mkagentbox-opencode-copilot/   (config, secrets, Dockerfile; gitignored)
+...
+FIRST: GitHub Copilot login (once per project, device flow):
+...
+Start:  cd "/root/projects/demo" && ./start-opencode-copilot.sh
+```
+
+How to answer the prompts:
+
+- **Endpoint:** choose `3` for GitHub Copilot. Choose `2` for OpenRouter or `1`
+  for TrustedTokens; those ask for the token from step 1 as hidden input
+  (`Token for <name> (input hidden)` / `Token: `) – nothing appears while you
+  type or paste, which is normal. `new` checks the token against the endpoint's
+  model list and asks again if it is rejected.
+- **Default model:** pick a model your endpoint and plan offer and that is good
+  at coding and tool use; if unsure, a recent Claude Sonnet or GPT coding model
+  in the list is a reasonable start (in the run above: `claude-sonnet-5.5`).
+  You can change the default later with `mkagentbox refresh <start script>`.
+- **Atlassian:** optional; press Enter for now (empty = no). Add it later with
+  `mkagentbox atlassian <start script>`.
+
+The generated files are in the project folder:
+
+```
+ls -A ~/projects/demo
+```
+
+```
+.mkagentbox-opencode-copilot
+agent-space
+start-opencode-copilot.sh
+```
+
+`agent-space/` is where your project files for the agent live; it is the only
+host folder mounted into the sandbox (as `/workspace`). `.mkagentbox-opencode-copilot/`
+holds the generated config, Dockerfile and state and is gitignored.
+
+**If this fails:** a rejected token means a wrong or expired key – create or copy a new one and run `mkagentbox token <start script>`; if the Copilot catalog cannot be loaded, `new` still creates the setup and you choose a model in OpenCode with `/models` after login.
+
+### 4. First start
+
+For this walkthrough (GitHub Copilot), go to the project folder and log in
+once per project; it is a device flow, so keep a browser ready:
+
+```
+cd ~/projects/demo
+./start-opencode-copilot.sh copilot-login
+```
+
+It prints a code and asks you to enter it at <https://github.com/login/device>.
+With SAML SSO, open `https://github.com/orgs/<ORG>/sso` first in the browser.
+No token is stored on the host.
+
+Then start the sandbox:
+
+```
+./start-opencode-copilot.sh
+```
+
+The first start checks npm for the newest OpenCode release that is at least
+3 days old, builds the local Docker image and then opens the OpenCode terminal
+UI. The image build takes a few minutes on the first run; that is normal. Later
+starts reuse the image and are much faster. The start script prints progress
+while it builds and starts the container.
+
+`./start-opencode-copilot.sh --help` is the reference for all modes of the
+start script (terminal UI, `run "..."`, `bash`, browser `web`, logins, …):
+
+```
+./start-opencode-copilot.sh --help
+```
+
+```
+Starts OpenCode for THIS project in a Docker container (no permission prompts).
+Provider: GitHub Copilot (built-in, device login)
+
+Usage:
+  ./start-opencode-copilot.sh                     OpenCode TUI
+  ./start-opencode-copilot.sh run "..."           one non-interactive OpenCode run (pipes work)
+  ./start-opencode-copilot.sh opencode models     the models OpenCode offers
+  ./start-opencode-copilot.sh bash                shell in the container (any command works)
+  ./start-opencode-copilot.sh --version           other options are passed to opencode
+  ./start-opencode-copilot.sh --rebuild [...]     rebuild the image without cache first
+  ./start-opencode-copilot.sh web [--port N]      OpenCode in the browser (server in the background)
+  ./start-opencode-copilot.sh web --autostart     ... and start it again when the computer boots
+                                  (kept; web --no-autostart turns it off)
+  ./start-opencode-copilot.sh stop                stop the browser server
+  ./start-opencode-copilot.sh --help              this help
+...
+```
+
+**If this fails:** check that `docker ps` works and that you are online for the first build; for Copilot, run `copilot-login` first. The script prints Docker's error output and the next step to try.
+
+### 5. First prompt
+
+When the OpenCode terminal UI is open, type a small task and press Enter, for
+example:
+
+```
+Create hello.txt in /workspace containing the line "Hello from mkagentbox", then explain what you did.
+```
+
+The agent works in `/workspace`, which is `~/projects/demo/agent-space/` on the
+host: when it finishes, `~/projects/demo/agent-space/hello.txt` exists on the
+host with that line (`ls ~/projects/demo/agent-space/`), and its explanation is
+in the TUI. Files the agent creates there are your project files on the host.
+
+Exit the terminal UI with `Ctrl+C` or `Ctrl+D`. The sandbox container is
+removed; the files in `agent-space/` stay on the host.
+
+**If this fails:** if no model is selected, choose one in the TUI with `/models` (or set a default with `mkagentbox refresh <start script>`); if the agent cannot edit files, check that your Copilot seat/plan allows the selected model.
+
+### 6. Stop, come back, next steps
+
+The agent stops when you exit the TUI (`Ctrl+C` or `Ctrl+D`). Come back later
+from the project folder with:
+
+```
+cd ~/projects/demo
+./start-opencode-copilot.sh
+```
+
+Your files are still in `agent-space/`; the next start reuses the image and the
+agent's state in its Docker volume. `./start-opencode-copilot.sh --help` lists
+the other ways to start it, including `bash` for a shell in the container and
+`web` for the browser UI.
+
+The sandbox limits the host filesystem to `agent-space/` (plus the agent's own
+state), but **not** network access, root or sudo inside the container, host
+resources or credentials inside the container: read [SECURITY.md](SECURITY.md)
+before trusting the box.
+
+Where to go next:
+
+| Need | Read |
+|---|---|
+| All commands and their options | [Commands](#commands) and `mkagentbox --help` / `mkagentbox <command> --help` |
+| Other endpoints, tokens, models, Atlassian | [Endpoints](#endpoints) |
+| Generated files, updates, image and version pins | [Generated files](#generated-files) |
+| Browser UI and autostart | [Browser](#browser) |
+| apt setup, automatic updates, uninstall, `.pyz` on other systems | [Installation details](#installation-details) |
+| Security model and what the container does not limit | [SECURITY.md](SECURITY.md) |
+
+**If this fails:** a later start needs the project folder and a running Docker daemon; for browser mode see [Browser](#browser), for updates and package problems see [Installation details](#installation-details).
+
 ## Commands
 
 ```

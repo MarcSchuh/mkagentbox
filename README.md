@@ -13,6 +13,8 @@ In the browser instead of the terminal: `./start-…sh web` (address and login o
 
 The agent can still reach the network and see its own tokens: read [SECURITY.md](SECURITY.md) before you use it.
 
+New to Docker, LLM endpoints or coding agents? Follow [Getting started](USAGE.md#getting-started) step by step.
+
 ## Requirements
 
 - Ubuntu 24.04 or 26.04, Debian 12 (bookworm) or 13 (trixie) (other systems: see [USAGE.md](USAGE.md#installation-details))
