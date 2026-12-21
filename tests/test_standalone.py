@@ -97,8 +97,8 @@ def test_readme_install_block():
 
 @pytest.mark.skipif(not all(map(shutil.which, ("apt-ftparchive", "gpg", "dpkg-deb"))), reason="needs apt-utils, gpg")
 def test_apt_repository(tmp_path):
-    """scripts/apt-repo.sh: signed suites for noble and resolute; a published
-    version cannot be replaced by a different file."""
+    """scripts/apt-repo.sh: signed suites for Ubuntu (noble, resolute) and Debian
+    (bookworm, trixie); a published version cannot be replaced by a different file."""
     env = {**os.environ, "GNUPGHOME": str(tmp_path / "gnupg")}
     env.pop("APT_SIGNING_KEY", None)
     (tmp_path / "gnupg").mkdir(mode=0o700)
@@ -121,9 +121,16 @@ def test_apt_repository(tmp_path):
     res = subprocess.run([script, "--no-download", str(out), *debs],  # noqa: S603 - runs the script under test, no shell
                          check=False, env=env, capture_output=True, text=True)
     assert res.returncode == 0, res.stderr
-    for dist in ("noble", "resolute"):
+    descriptions = {
+        "noble": "mkagentbox for Ubuntu noble",
+        "resolute": "mkagentbox for Ubuntu resolute",
+        "bookworm": "mkagentbox for Debian bookworm",
+        "trixie": "mkagentbox for Debian trixie",
+    }
+    for dist, description in descriptions.items():
         release = (out / "dists" / dist / "Release").read_text()
         assert "Origin: mkagentbox\n" in release and f"Codename: {dist}\n" in release
+        assert f"Suite: {dist}\n" in release and f"Description: {description}\n" in release
         assert "Architectures: all\n" in release and "MD5Sum" not in release and "SHA256:" in release
         packages = (out / "dists" / dist / "main" / "binary-all" / "Packages").read_text()
         assert "Version: 1.0.0" in packages and "Version: 1.1.0" in packages

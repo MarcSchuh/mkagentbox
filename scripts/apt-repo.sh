@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Builds the signed apt repository that GitHub Pages serves
-# (https://marcschuh.github.io/mkagentbox): one pool, a suite per Ubuntu
-# release (noble, resolute), component main, architecture all.
+# (https://marcschuh.github.io/mkagentbox): one pool, a suite per supported
+# release (Ubuntu: noble, resolute; Debian: bookworm, trixie), component main,
+# architecture all.
 #
 #   scripts/apt-repo.sh [--no-download] <out dir> [file.deb...]
 #
@@ -20,7 +21,7 @@ umask 022
 
 repo="${REPOSITORY:-MarcSchuh/mkagentbox}"
 api="${GITHUB_API_URL:-https://api.github.com}/repos/$repo"
-dists="${DISTRIBUTIONS:-noble resolute}"     # Ubuntu 24.04, 26.04
+dists="${DISTRIBUTIONS:-noble resolute bookworm trixie}"     # Ubuntu 24.04/26.04, Debian 12/13
 component=main
 origin=mkagentbox
 
@@ -92,6 +93,11 @@ compgen -G "$pool/*.deb" >/dev/null || { echo "Error: no packages." >&2; exit 1;
 # SHA256 only (apt ignores MD5 and SHA1 anyway).
 hashes=(-o APT::FTPArchive::MD5=false -o APT::FTPArchive::SHA1=false -o APT::FTPArchive::SHA512=false)
 for dist in $dists; do
+  case "$dist" in
+    noble|resolute) os=Ubuntu ;;
+    bookworm|trixie) os=Debian ;;
+    *) os=Linux ;;
+  esac
   d="$out/dists/$dist"
   mkdir -p "$d/$component/binary-all"
   (cd "$out" && apt-ftparchive "${hashes[@]}" packages "pool/$component") > "$d/$component/binary-all/Packages"
@@ -100,7 +106,7 @@ for dist in $dists; do
     -o APT::FTPArchive::Release::Origin="$origin" -o APT::FTPArchive::Release::Label="$origin" \
     -o APT::FTPArchive::Release::Suite="$dist" -o APT::FTPArchive::Release::Codename="$dist" \
     -o APT::FTPArchive::Release::Architectures=all -o APT::FTPArchive::Release::Components="$component" \
-    -o APT::FTPArchive::Release::Description="mkagentbox for Ubuntu $dist" \
+    -o APT::FTPArchive::Release::Description="mkagentbox for $os $dist" \
     release "$d" > "$tmp/Release"
   mv "$tmp/Release" "$d/Release"
   gpg --batch --yes --local-user "$key" --digest-algo SHA512 --clearsign -o "$d/InRelease" "$d/Release"
